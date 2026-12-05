@@ -87,7 +87,7 @@ export function GameScreen({ state, actions, meta }: Props) {
 
   return (
     <div
-      className={`mx-auto flex min-h-dvh w-full max-w-xl flex-col px-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 ${
+      className={`mx-auto flex min-h-dvh w-full max-w-xl flex-col overflow-x-clip px-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 ${
         feedback ? 'pb-72 sm:pb-48' : 'pb-8'
       }`}
     >
