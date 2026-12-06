@@ -1,9 +1,9 @@
 import { test, expect } from '../helpers/fixtures'
 import {
-  currentSong, feedback, guess, guessBox, hearts, openApp, pickPacks, proceed, resultsScore, startGame,
+  currentSong, feedback, guess, guessBox, hearts, openApp, pickPacks, proceed, resultsScore, skipButton, startGame,
 } from '../helpers/game'
 
-test('pro: lenient typing, romanised Hindi variants, skip, losing every heart ends the game', async ({ page }) => {
+test('pro: lenient typing, romanised Hindi variants, three tries per round, skips, losing every heart ends the game', async ({ page }) => {
   await openApp(page)
   await pickPacks(page, 'Hindi', ['All Hindi'])
   await startGame(page, 'Pro')
@@ -28,21 +28,33 @@ test('pro: lenient typing, romanised Hindi variants, skip, losing every heart en
 
   // Round 3: skip (-1 heart).
   song = await currentSong(page, song)
-  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+  await skipButton(page).click()
   await expect(feedback(page)).toContainText('Skipped')
   await expect(feedback(page)).toContainText(song.title)
   await expect(hearts(page, 2)).toBeVisible()
   await proceed(page)
 
-  // Round 4: two wrong guesses burn the last two hearts.
+  // Round 4: wrong guesses use up the three tries; only the last one costs a heart.
   song = await currentSong(page, song)
   await guess(page, 'zzzzzz qqqqqq')
-  await expect(hearts(page, 1)).toBeVisible()
-  await expect(page.getByText('−1 heart', { exact: false }).first()).toBeVisible()
+  await expect(page.getByText('2 tries left.')).toBeVisible()
+  await expect(page.getByRole('img', { name: '2 of 3 tries left' })).toBeVisible()
+  await expect(hearts(page, 2)).toBeVisible()
   await guess(page, 'xxxxxx wwwwww')
-  await expect(hearts(page, 0)).toBeVisible()
-  await expect(feedback(page)).toContainText('Out of hearts!')
+  await expect(page.getByText('Last try!')).toBeVisible()
+  await expect(hearts(page, 2)).toBeVisible()
+  await guess(page, 'vvvvvv kkkkkk')
+  await expect(feedback(page)).toContainText('Not this time!')
   await expect(feedback(page)).toContainText(song.title)
+  await expect(feedback(page)).toContainText('−1 heart')
+  await expect(hearts(page, 1)).toBeVisible()
+  expect(await proceed(page)).toBe(false)
+
+  // Round 5: skipping with one heart left ends the game.
+  song = await currentSong(page, song)
+  await skipButton(page).click()
+  await expect(hearts(page, 0)).toBeVisible()
+  await expect(feedback(page)).toContainText('no hearts left')
   expect(await proceed(page)).toBe(true)
 
   expect(await resultsScore(page)).toBeGreaterThan(0)

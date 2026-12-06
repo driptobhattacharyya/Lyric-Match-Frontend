@@ -1,12 +1,12 @@
 import { test, expect } from '../helpers/fixtures'
 import { BACKEND_URL } from '../env'
 import {
-  choice, currentSong, feedback, openApp, proceed, startGame, submitName, uniqueName,
+  choice, currentSong, feedback, openApp, proceed, skipButton, startGame, submitName, uniqueName,
 } from '../helpers/game'
 
 const CORS = { 'access-control-allow-origin': 'http://127.0.0.1:4173' }
 
-test('duplicate_game: resubmitting the same receipts through the API returns 409', async ({ page, request, expectNoise }) => {
+test('duplicate_game: resubmitting the same game through the API returns 409', async ({ page, request, expectNoise }) => {
   expectNoise(/http 409/)
   await openApp(page)
   await startGame(page, 'Easy')
@@ -15,14 +15,15 @@ test('duplicate_game: resubmitting the same receipts through the API returns 409
   await proceed(page) // one correct round, then quit through three skips
   for (let i = 0; i < 3; i++) {
     await currentSong(page, i === 0 ? song : undefined)
-    await page.getByRole('button', { name: /^Skip this one/ }).click()
+    await skipButton(page).click()
     if (await proceed(page)) break
   }
 
   const first = await submitName(page, uniqueName())
   expect(first.status()).toBe(200)
   const payload = first.request().postDataJSON()
-  expect(payload.receipts.length).toBeGreaterThan(0)
+  expect(typeof payload.gameToken).toBe('string')
+  expect(payload.receipts).toBeUndefined()
 
   const again = await request.post(`${BACKEND_URL}/api/scores`, {
     data: { ...payload, name: uniqueName() },

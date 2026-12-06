@@ -22,7 +22,7 @@ export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export const uniqueName = () => `E2E ${Math.random().toString(36).slice(2, 9)}`
 
 export const hearts = (page: Page, n: number) => page.getByRole('img', { name: `${n} of 3 hearts left` })
-export const feedback = (page: Page) => page.getByRole('status', { name: 'Round result' })
+export const feedback = (page: Page) => page.getByRole('region', { name: 'Round result' })
 export const nextButton = (page: Page) => page.getByRole('button', { name: /^(Continue|See results)/ })
 
 export async function openApp(page: Page) {
@@ -66,16 +66,20 @@ export async function currentSong(page: Page, previous?: Song): Promise<Song> {
   return lookup(id)
 }
 
+/** An answer option in Easy mode (its accessible name is the title, plus a suffix once judged). */
 export const choice = (page: Page, title: string): Locator =>
-  page.getByRole('button', { name: new RegExp(`^\\d\\. ${escapeRe(title)}(, wrong|, correct answer)?$`) })
+  page.getByRole('list').getByRole('button', { name: new RegExp(`^${escapeRe(title)}( ?, your pick, wrong| ?, correct answer)?$`) })
 
 export async function wrongChoice(page: Page, song: Song): Promise<Locator> {
-  const buttons = page.getByRole('list').getByRole('button', { name: /^\d\. / })
+  const buttons = page.getByRole('list').getByRole('button')
   await expect(buttons).toHaveCount(4)
-  const names = await buttons.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''))
-  const idx = names.findIndex((n) => !new RegExp(`^\\d\\. ${escapeRe(song.title)}$`).test(n))
+  const names = await buttons.evaluateAll((els) => els.map((e) => (e.textContent ?? '').replace(/^\d/, '').trim()))
+  const idx = names.findIndex((n) => n !== song.title)
   return buttons.nth(idx)
 }
+
+/** The skip button (Easy and Pro): costs a heart. */
+export const skipButton = (page: Page) => page.getByRole('button', { name: /^Skip/ })
 
 export async function proceed(page: Page) {
   const btn = nextButton(page)
