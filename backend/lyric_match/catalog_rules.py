@@ -81,6 +81,8 @@ def validate_entry(raw: Any, language: str) -> tuple[dict[str, Any] | None, str 
 def artist_cap(pack_id: str, language: str) -> int:
     if language == "en":
         return 5
+    if pack_id.startswith("hi-bollywood-"):
+        return 20
     return 8 if pack_id == "hi-indie" else 10
 
 

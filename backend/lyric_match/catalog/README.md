@@ -17,7 +17,7 @@ Rules for every entry:
   singers, at most two, joined with " & ".
 - `year` is the release year (an approximate year is fine for traditional ghazals and qawwalis).
 - `language` is `en` or `hi`. `genre` is the pack's genre slug.
-- At most 5 songs per artist in English packs, 10 per singer in Hindi film packs, 8 in `hi-indie`.
+- At most 5 songs per artist in English packs, 20 per singer in Hindi film packs (`hi-bollywood-*`), 8 in `hi-indie`.
 - No duplicate `(title, artist)` pairs, and songs spread across the pack's whole period.
 - Prefer songs whose lyrics are famous enough that a fan would recognise two to four lines.
 - No lyrics in these files.
