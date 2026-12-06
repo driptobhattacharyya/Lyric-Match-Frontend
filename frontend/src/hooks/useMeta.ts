@@ -4,9 +4,9 @@ import type { Meta } from '../game/types'
 import * as api from '../lib/api'
 import { KEYS, readJson, writeJson } from '../lib/storage'
 
+/** The cache is untrusted (any older app version, or a hand edit, may have written it). */
 function cached(): Meta | null {
-  const raw = readJson(KEYS.meta) as Meta | null
-  return raw && Array.isArray(raw.languages) && typeof raw.roundsPerGame === 'number' ? raw : null
+  return api.parseMeta(readJson(KEYS.meta))
 }
 
 export type MetaStatus = 'loading' | 'ready' | 'error'

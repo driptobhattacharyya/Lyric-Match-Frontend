@@ -73,7 +73,7 @@ export type MissOutcome = 'timeout' | 'skipped'
 export type Request =
   | { kind: 'health' }
   | { kind: 'game'; mode: ApiMode; packs: string[]; exclude: string[] }
-  | { kind: 'round'; index: number }
+  | { kind: 'round'; gameToken: string; index: number }
   | { kind: 'hint'; roundId: number; token: string; hint: HintKind; level: number }
   | { kind: 'check'; roundId: number; token: string; guess: string }
   | { kind: 'reveal'; roundId: number; token: string; outcome: MissOutcome }
@@ -192,6 +192,9 @@ export function maxAttempts(state: State): number {
 
 // ---------------------------------------------------------------- transitions
 
+/** The server accepts checks up to 2 s after the time limit. */
+export const LATE_GRACE_MS = 2000
+
 const nonNegInt = (n: number, fallback: number) => (Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback)
 
 function issue(state: State, req: Request): State {
@@ -209,7 +212,7 @@ function gameRequest(state: State): Request {
 }
 
 function nextRequest(state: State): Request {
-  return state.game ? { kind: 'round', index: state.results.length } : gameRequest(state)
+  return state.game ? { kind: 'round', gameToken: state.game.token, index: state.results.length } : gameRequest(state)
 }
 
 function phaseFor(req: Request): Phase {
@@ -301,7 +304,7 @@ function finishRound(state: State, c: Closing): State {
   const correct = c.outcome === 'correct'
   const streak = correct ? state.streak + 1 : 0
   const points = correct ? applyStreak(c.basePoints, streak) : 0
-  const endedAt = Math.min(c.at, round.deadline)
+  const endedAt = Math.min(round.endedAt ?? c.at, round.deadline)
   const hearts = nonNegInt(c.heartsLeft, state.hearts)
   const result: RoundResult = {
     index: round.index,
@@ -445,12 +448,19 @@ export function reducer(state: State, action: Action): State {
         gameOver: false,
         config: { ...state.config, totalRounds: Math.max(1, nonNegInt(g.roundsPerGame, state.config.totalRounds)) },
       }
-      return run(next, { kind: 'round', index: 0 })
+      return run(next, { kind: 'round', gameToken: g.gameToken, index: 0 })
     }
 
     case 'ROUND_OK': {
       if (!inflight(state, action.seq, 'round') || state.phase !== 'loading') return state
-      return beginRound(state, action.seq, action.data, action.at)
+      const next = beginRound(state, action.seq, action.data, action.at)
+      // A voided round is closed as a miss by the server when this one is issued: the hearts it cost show up here.
+      const last = state.results[state.results.length - 1]
+      if (last?.outcome === 'expired' && next.hearts < state.hearts) {
+        const fixed: RoundResult = { ...last, heartsLeft: next.hearts, heartLost: true }
+        return { ...next, results: [...state.results.slice(0, -1), fixed] }
+      }
+      return next
     }
 
     case 'HINT': {
@@ -496,14 +506,15 @@ export function reducer(state: State, action: Action): State {
       const r = req && currentRound(state, req.roundId)
       if (!req || !r) return state
       const res = action.response
-      const wrongGuesses = res.correct ? r.wrongGuesses : [...r.wrongGuesses, req.guess]
+      // A miss with attempts to spare means the server got the guess after the time limit (+2 s grace):
+      // the guess was not judged, so it is not a wrong guess.
+      const late = res.closed && !res.correct && (res.attemptsLeft > 0 || action.at > r.deadline + LATE_GRACE_MS)
+      const wrongGuesses = res.correct || late ? r.wrongGuesses : [...r.wrongGuesses, req.guess]
       const withGuess: State = {
         ...state,
         round: { ...r, wrongGuesses, attemptsLeft: nonNegInt(res.attemptsLeft, Math.max(0, r.attemptsLeft - 1)) },
       }
       if (res.closed) {
-        // A miss with attempts to spare means the server got the guess after the time limit.
-        const late = !res.correct && (res.attemptsLeft > 0 || action.at >= r.deadline)
         return finishRound(withGuess, {
           outcome: res.correct ? 'correct' : late ? 'timeout' : 'wrong',
           answer: res.answer,

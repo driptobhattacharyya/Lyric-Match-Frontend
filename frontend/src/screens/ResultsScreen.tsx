@@ -43,7 +43,9 @@ export function ResultsScreen(props: Props) {
         ? 'Superstar run!'
         : s.correct / Math.max(1, results.length) >= 0.5
           ? 'Nice run!'
-          : 'Warm-up done!'
+          : config.difficulty === 'pro'
+            ? 'Tough one! Try Easy?'
+            : 'Tough round! Go again?'
 
   const celebrate = useEffectEvent(() => {
     if (leveledUp) {
@@ -122,9 +124,10 @@ export function ResultsScreen(props: Props) {
               </section>
             )}
 
-            {meta?.leaderboard && results.length > 0 && (
+            {meta?.leaderboard && results.length > 0 && state.game && (
               <SubmitScore
-                receipts={results.map((r) => r.receipt)}
+                key={state.game.token}
+                gameToken={state.game.token}
                 initialName={props.playerName}
                 onNameSaved={props.onNameSaved}
                 onSubmitted={props.onSubmitted}
@@ -239,11 +242,13 @@ const OUTCOME_LABEL: Record<RoundResult['outcome'], string> = {
   wrong: 'Missed',
   timeout: 'Time up',
   skipped: 'Skipped',
+  expired: 'Round lost',
 }
 
 function RoundRow({ result: r, meta, delay }: { result: RoundResult; meta: Meta | null; delay: number }) {
   const ok = r.outcome === 'correct'
-  const extra = [r.answer.film, r.answer.year ? String(r.answer.year) : null, packName(meta, r.packId)].filter(Boolean).join(' · ')
+  const a = r.answer
+  const extra = [a?.film, a?.year ? String(a.year) : null, packName(meta, r.packId)].filter(Boolean).join(' · ')
   return (
     <m.li
       initial={{ opacity: 0, x: -12 }}
@@ -261,11 +266,12 @@ function RoundRow({ result: r, meta, delay }: { result: RoundResult; meta: Meta 
       <div className="min-w-0 flex-1">
         <p className="truncate font-display font-semibold">
           <span className="text-mist">{r.index + 1}. </span>
-          {r.answer.title}
+          {a ? a.title : 'Round lost (connection)'}
         </p>
         <p className="truncate text-xs text-mist">
-          {r.answer.artist}
-          {extra ? ` · ${extra}` : ''}
+          {a ? a.artist : ''}
+          {a && extra ? ' · ' : ''}
+          {extra}
         </p>
       </div>
       <div className="shrink-0 text-right">
@@ -288,8 +294,6 @@ function LevelUp({ level, onDone }: { level: number; onDone: () => void }) {
       exit={{ opacity: 0, scale: 1.1 }}
       transition={{ type: 'spring', stiffness: 260, damping: 18 }}
       className="flex flex-1 flex-col items-center justify-center gap-6 py-10 text-center"
-      role="status"
-      aria-live="polite"
     >
       <div className="relative">
         <m.div
@@ -308,7 +312,7 @@ function LevelUp({ level, onDone }: { level: number; onDone: () => void }) {
           <span className="text-7xl leading-none font-bold">{level}</span>
         </m.div>
       </div>
-      <div>
+      <div role="status">
         <h1 className="font-display text-4xl font-bold">Level up!</h1>
         <p className="mt-1 text-mist">Your ears are getting sharper. Keep the music going.</p>
       </div>

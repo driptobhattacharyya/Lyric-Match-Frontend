@@ -79,7 +79,19 @@ export function PackPicker({ meta, status, selected, onChange, onReload }: Props
                   id={`tab-${l.id}`}
                   aria-selected={on}
                   aria-controls="pack-panel"
+                  tabIndex={on ? 0 : -1}
                   onClick={() => setTab(l.id)}
+                  onKeyDown={(e) => {
+                    // Tabs pattern: one tab stop, arrows (and Home/End) move between languages.
+                    const i = languages.indexOf(l)
+                    const to =
+                      e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? languages.length - 1 : null
+                    if (to === null) return
+                    e.preventDefault()
+                    const next = languages[(to + languages.length) % languages.length]
+                    setTab(next.id)
+                    document.getElementById(`tab-${next.id}`)?.focus()
+                  }}
                   className={`relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-full px-4 font-display font-semibold transition ${
                     on ? 'bg-cloud text-ink' : 'bg-plum text-mist hover:text-cloud'
                   }`}

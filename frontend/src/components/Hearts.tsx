@@ -1,11 +1,11 @@
 import { AnimatePresence, m } from 'motion/react'
-import { RULES } from '../game/rules'
 import { Icon } from './Icon'
 
-export function Hearts({ hearts }: { hearts: number }) {
+/** Hearts left, as the server reports them. */
+export function Hearts({ hearts, max }: { hearts: number; max: number }) {
   return (
-    <div className="flex items-center gap-1" role="img" aria-label={`${hearts} of ${RULES.hearts} hearts left`}>
-      {Array.from({ length: RULES.hearts }, (_, i) => {
+    <div className="flex items-center gap-1" role="img" aria-label={`${hearts} of ${max} hearts left`}>
+      {Array.from({ length: Math.max(max, hearts) }, (_, i) => {
         const alive = i < hearts
         return (
           <span key={i} className="relative grid size-7 place-items-center">

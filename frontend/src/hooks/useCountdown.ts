@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useState } from 'react'
 const TICK_MS = 100
 
 /**
- * Deadline-based countdown. Remaining time is always recomputed from
+ * Deadline-based countdown (the round clock never pauses: the server measures from issue). Remaining time is always recomputed from
  * Date.now(), so throttled timers in background tabs cannot drift.
  * Calls `onExpire` once when the deadline passes and `onSecond` as each of
  * the final seconds begins.
@@ -14,7 +14,9 @@ export function useCountdown(
   onExpire: () => void,
   onSecond?: (secondsLeft: number) => void,
 ): number {
-  const [now, setNow] = useState(() => Date.now())
+  // `now` is only meaningful for the deadline it was measured against: until the effect has
+  // ticked for a new deadline, fall back to `frozenMs` (no one-frame flash of a stale value).
+  const [clock, setClock] = useState<{ now: number; deadline: number | null }>({ now: 0, deadline: null })
   const expire = useEffectEvent(onExpire)
   const second = useEffectEvent((s: number) => onSecond?.(s))
 
@@ -24,7 +26,7 @@ export function useCountdown(
     let fired = false
     const tick = () => {
       const t = Date.now()
-      setNow(t)
+      setClock({ now: t, deadline })
       const left = deadline - t
       const s = Math.ceil(left / 1000)
       if (s !== lastSecond && s > 0) {
@@ -46,5 +48,6 @@ export function useCountdown(
     }
   }, [deadline])
 
-  return deadline === null ? frozenMs : Math.max(0, deadline - now)
+  if (deadline === null || clock.deadline !== deadline) return frozenMs
+  return Math.max(0, deadline - clock.now)
 }

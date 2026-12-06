@@ -5,12 +5,15 @@ interface Props {
   title: string
   onClose: () => void
   children: ReactNode
+  /** Where focus goes when the dialog closes; defaults to the element that had it before. */
+  restoreFocus?: () => HTMLElement | null
 }
 
 /** Accessible modal (bottom sheet on phones, centred dialog on wider screens): focus moves in, Escape closes, focus is trapped and restored. */
-export function Modal({ title, onClose, children }: Props) {
+export function Modal({ title, onClose, children, restoreFocus }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const close = useEffectEvent(onClose)
+  const target = useEffectEvent(() => restoreFocus?.() ?? null)
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -23,8 +26,10 @@ export function Modal({ title, onClose, children }: Props) {
         close()
         return
       }
+      // Keys typed in the dialog never reach shortcuts on the page behind it.
+      if (e.key !== 'Tab') e.stopPropagation()
       if (e.key !== 'Tab' || !node) return
-      const items = [...node.querySelectorAll<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])')].filter(
+      const items = [...node.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')].filter(
         (el) => !el.hasAttribute('disabled'),
       )
       if (!items.length) return
@@ -38,10 +43,20 @@ export function Modal({ title, onClose, children }: Props) {
         firstEl.focus()
       }
     }
+    // Anything that grabs focus behind the dialog (an autoFocus, a late render) is pulled back in.
+    const onFocusIn = (e: FocusEvent) => {
+      if (node && e.target instanceof Node && !node.contains(e.target)) {
+        const back = node.querySelector<HTMLElement>('[data-autofocus], button, [href], input')
+        back?.focus()
+      }
+    }
     document.addEventListener('keydown', onKey)
+    document.addEventListener('focusin', onFocusIn)
     return () => {
       document.removeEventListener('keydown', onKey)
-      previous?.focus?.()
+      document.removeEventListener('focusin', onFocusIn)
+      const next = target()
+      ;(next && next.isConnected ? next : previous)?.focus?.()
     }
   }, [])
 

@@ -7,6 +7,8 @@ interface Props {
   inGame: boolean
   onRetry: () => void
   onQuit: () => void
+  /** Leave a game that cannot go on and see its results. */
+  onEnd: () => void
 }
 
 const TITLES: Partial<Record<GameError['failure']['code'], string>> = {
@@ -15,10 +17,12 @@ const TITLES: Partial<Record<GameError['failure']['code'], string>> = {
   rate_limited: 'Slow down a beat',
   llm_unavailable: 'Lyric machine is busy',
   invalid_token: 'That round expired',
+  bad_request: 'Something hit a wrong note',
 }
 
-export function ErrorPanel({ error, inGame, onRetry, onQuit }: Props) {
-  const title = TITLES[error.failure.code] ?? 'Something hit a wrong note'
+export function ErrorPanel({ error, inGame, onRetry, onQuit, onEnd }: Props) {
+  const gone = error.retry === null
+  const title = gone ? 'This game was lost' : (TITLES[error.failure.code] ?? 'Something hit a wrong note')
   return (
     <m.div
       role="alert"
@@ -35,19 +39,31 @@ export function ErrorPanel({ error, inGame, onRetry, onQuit }: Props) {
       </m.span>
       <div className="space-y-1">
         <h2 className="font-display text-2xl font-bold">{title}</h2>
-        <p className="text-mist">{error.failure.message}</p>
+        <p className="text-mist">
+          {gone ? 'The server lost track of this game (it may have restarted).' : error.failure.message}
+        </p>
         {inGame && (
           <p className="text-sm text-mist">
-            {error.voided
-              ? 'No heart lost. We’ll deal you a fresh round.'
-              : 'Your score and hearts are safe, and the clock is paused.'}
+            {gone
+              ? 'Rounds you played still count towards your stats.'
+              : error.voided
+                ? 'That round counts as a miss. We’ll deal you the next one.'
+                : 'Your score and hearts are safe. The round clock keeps running, like the server’s.'}
           </p>
         )}
       </div>
       <div className="flex w-full flex-col gap-3 sm:flex-row sm:justify-center">
-        <button type="button" className="btn-chunk btn-sun" onClick={onRetry} autoFocus>
-          <Icon name="replay" /> {error.voided ? 'New round' : 'Try again'}
-        </button>
+        {gone ? (
+          inGame && (
+            <button type="button" className="btn-chunk btn-sun" onClick={onEnd} autoFocus>
+              <Icon name="arrow" /> See results
+            </button>
+          )
+        ) : (
+          <button type="button" className="btn-chunk btn-sun" onClick={onRetry} autoFocus>
+            <Icon name="replay" /> {error.voided ? 'Next round' : 'Try again'}
+          </button>
+        )}
         <button type="button" className="btn-chunk btn-ghost" onClick={onQuit}>
           <Icon name="home" /> Home
         </button>

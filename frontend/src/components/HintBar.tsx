@@ -1,4 +1,5 @@
 import { AnimatePresence, m } from 'motion/react'
+import { useId } from 'react'
 import { RULES } from '../game/rules'
 import type { HintKind, HintUsage } from '../game/types'
 import { Icon } from './Icon'
@@ -65,20 +66,25 @@ interface HintButtonProps {
 }
 
 function HintButton({ icon, label, cost, description, disabled, loading, onClick }: HintButtonProps) {
+  // The accessible name is the visible text ("Letters 0/3 −15"); the rest is a description.
+  const descId = useId()
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-busy={loading}
-      aria-label={`${label}. ${description}. Costs ${cost} points`}
-      className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full border-2 border-line bg-night px-4 font-display font-semibold text-cloud transition hover:border-grape hover:bg-plum active:translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-line disabled:hover:bg-night"
-    >
-      <Icon name={icon} size={18} className={loading ? 'animate-spin text-grape' : 'text-grape'} />
-      {label}
-      <span className="rounded-full bg-plum px-2 text-sm text-sun" aria-hidden="true">
-        −{cost}
+    <>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-busy={loading}
+        aria-describedby={descId}
+        className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full border-2 border-line bg-night px-4 font-display font-semibold text-cloud transition hover:border-grape hover:bg-plum active:translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-line disabled:hover:bg-night"
+      >
+        <Icon name={icon} size={18} className={loading ? 'animate-spin text-grape' : 'text-grape'} />
+        {label}
+        <span className="rounded-full bg-plum px-2 text-sm text-sun">−{cost}</span>
+      </button>
+      <span id={descId} hidden>
+        {description}. Costs {cost} points if you get it right.
       </span>
-    </button>
+    </>
   )
 }

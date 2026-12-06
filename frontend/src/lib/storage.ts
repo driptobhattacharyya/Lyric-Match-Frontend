@@ -22,4 +22,6 @@ export const KEYS = {
   meta: 'lyric-match:meta:v1',
   /** The player's latest leaderboard entry, to highlight it. */
   lastEntry: 'lyric-match:last-entry:v1',
+  /** The first-run "How to play" card was dismissed. */
+  howTo: 'lyric-match:how-to:v1',
 } as const

@@ -1,5 +1,5 @@
-import { m } from 'motion/react'
-import type { ReactNode } from 'react'
+import { AnimatePresence, m } from 'motion/react'
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Icon, type IconName } from '../components/Icon'
 import { IconButton } from '../components/IconButton'
 import { Logo } from '../components/Logo'
@@ -10,6 +10,7 @@ import { RULES } from '../game/rules'
 import type { Difficulty, Meta } from '../game/types'
 import type { MetaStatus } from '../hooks/useMeta'
 import type { Settings } from '../hooks/useSettings'
+import { KEYS, readJson, writeJson } from '../lib/storage'
 
 interface Props {
   profile: Profile
@@ -47,10 +48,25 @@ export function StartScreen(props: Props) {
     { id: 'pro', name: 'Pro', blurb: `Type the title · ${secs.type}s`, icon: 'crown', tone: 'btn-pop' },
   ]
   const mode = modes.find((x) => x.id === settings.difficulty) ?? modes[0]
+  const [howTo, setHowTo] = useState(() => profile.gamesPlayed === 0 && readJson(KEYS.howTo) !== true)
+  const toggleHowTo = () => {
+    if (howTo) writeJson(KEYS.howTo, true)
+    setHowTo(!howTo)
+  }
+  const modeRefs = useRef<(HTMLButtonElement | null)[]>([])
+  // Radio group keyboard pattern: one tab stop, arrows move and select.
+  const onModeKey = (e: KeyboardEvent, i: number) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+    if (!step) return
+    e.preventDefault()
+    const next = (i + step + modes.length) % modes.length
+    onSettings({ difficulty: modes[next].id })
+    modeRefs.current[next]?.focus()
+  }
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-6 sm:px-6">
-      <header className="flex items-center gap-2">
+      <header className="flex items-center gap-1.5 min-[360px]:gap-2">
         <button
           type="button"
           onClick={onStats}
@@ -67,13 +83,13 @@ export function StartScreen(props: Props) {
           aria-label={`Level ${lvl.level}, ${lvl.into} of ${lvl.span} XP. Open stats`}
         >
           <span className="grid size-7 place-items-center rounded-lg bg-sun text-sm text-ink">{lvl.level}</span>
-          <span className="hidden h-2.5 w-16 overflow-hidden rounded-full bg-plum min-[380px]:block" aria-hidden="true">
+          <span className="hidden h-2.5 w-16 overflow-hidden rounded-full bg-plum min-[440px]:block" aria-hidden="true">
             <span className="block h-full rounded-full bg-sun" style={{ width: `${Math.max(lvl.progress * 100, 6)}%` }} />
           </span>
         </button>
         <span className="flex-1" />
+        <IconButton icon="help" label="How to play" aria-expanded={howTo} aria-controls="how-to-play" onClick={toggleHowTo} />
         {onLeaderboard && <IconButton icon="trophy" label="Leaderboard" onClick={onLeaderboard} />}
-        <IconButton icon="chart" label="Stats and badges" onClick={onStats} />
         <IconButton
           icon={settings.muted ? 'mute' : 'volume'}
           label={settings.muted ? 'Unmute sounds' : 'Mute sounds'}
@@ -115,6 +131,7 @@ export function StartScreen(props: Props) {
         </div>
 
         <div className="mx-auto grid w-full max-w-md gap-4">
+          <AnimatePresence initial={false}>{howTo && <HowToPlay key="how" rounds={rounds} onClose={toggleHowTo} />}</AnimatePresence>
           <div role="radiogroup" aria-label="Mode" className="grid grid-cols-2 gap-3">
             {modes.map((x, i) => {
               const on = x.id === mode.id
@@ -124,6 +141,11 @@ export function StartScreen(props: Props) {
                   type="button"
                   role="radio"
                   aria-checked={on}
+                  tabIndex={on ? 0 : -1}
+                  ref={(el: HTMLButtonElement | null) => {
+                    modeRefs.current[i] = el
+                  }}
+                  onKeyDown={(e: KeyboardEvent) => onModeKey(e, i)}
                   onClick={() => onSettings({ difficulty: x.id })}
                   initial={{ opacity: 0, y: 24 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -133,7 +155,7 @@ export function StartScreen(props: Props) {
                   <span className="flex w-full items-center justify-between">
                     <Icon name={x.icon} size={26} />
                     <span
-                      className={`grid size-6 place-items-center rounded-full border-2 ${on ? 'border-ink/40 bg-ink/15' : 'border-line'}`}
+                      className={`grid size-6 place-items-center rounded-full border-2 ${on ? 'border-ink/40 bg-ink/15' : 'border-line-strong'}`}
                       aria-hidden="true"
                     >
                       {on && <Icon name="check" size={14} strokeWidth={3.5} />}
@@ -177,12 +199,53 @@ export function StartScreen(props: Props) {
       </main>
 
       <footer className="text-center text-sm text-mist">
-        Built by{' '}
-        <a href="#" className="font-semibold text-cloud underline decoration-pop decoration-2 underline-offset-4 hover:text-pop">
-          Dripto
-        </a>
+        Built by <span className="font-semibold text-cloud">Dripto</span>
       </footer>
     </div>
+  )
+}
+
+function HowToPlay({ rounds, onClose }: { rounds: number; onClose: () => void }) {
+  return (
+    <m.section
+      id="how-to-play"
+      aria-labelledby="how-to-play-title"
+      initial={{ opacity: 0, height: 0 }}
+      animate={{ opacity: 1, height: 'auto' }}
+      exit={{ opacity: 0, height: 0 }}
+      className="card overflow-hidden"
+    >
+      <div className="p-4">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 id="how-to-play-title" className="font-display text-lg font-bold">
+            How to play
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-11 cursor-pointer rounded-xl px-3 font-display text-sm font-semibold text-mist hover:text-cloud"
+          >
+            Got it
+          </button>
+        </div>
+        <ul className="space-y-1.5 text-sm text-mist">
+          <li>
+            <strong className="text-cloud">Read the lyric, name the song.</strong> {rounds} rounds, {RULES.hearts} hearts.
+          </li>
+          <li>
+            <strong className="text-cloud">Easy:</strong> pick from 4, one try. <strong className="text-cloud">Pro:</strong> type the title,
+            3 tries.
+          </li>
+          <li>
+            <strong className="text-cloud">A miss costs a heart</strong>: wrong answer, skip or time up.
+          </li>
+          <li>
+            <strong className="text-cloud">Faster = more points.</strong> Hints cost points; a streak multiplies them, up to ×
+            {RULES.maxMultiplierTenths / 10}.
+          </li>
+        </ul>
+      </div>
+    </m.section>
   )
 }
 

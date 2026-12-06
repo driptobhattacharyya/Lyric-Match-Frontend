@@ -1,27 +1,31 @@
 /**
- * Standalone mock of the Lyric Match API (docs/api.md) for local UI testing.
+ * Standalone mock of the Lyric Match API, contract v2 (docs/api.md), for local UI testing.
  * Every lyric and title here is an obviously fake placeholder.
  *
- * It follows the real Flask backend's behaviour (validation, error codes and
- * messages, revealed rounds, token expiry, receipt checks, duplicate games in
- * any order, competition ranks, ASCII names). Tokens are plain base64 JSON here,
- * not encrypted, and answer matching is a simple normalised comparison.
+ * Game state lives in memory like the real backend without Supabase: games fix mode, packs
+ * and exclude; rounds are issued strictly in order with no repeats; type mode has 3 attempts
+ * and choice mode 1; a miss (attempts used up, skip/time-up reveal, a check more than 2 s
+ * past the limit, or asking for the next round while one is open) costs a heart; 409
+ * `game_over` / `round_closed` / `duplicate_game`; scores are computed from the server's own
+ * round records with the integer streak formula. Answer matching is a simple normalised
+ * comparison. Restarting the mock voids every game (`invalid_token`), like the real one.
  *
  *   node tests/mock-api/server.mjs            # listens on :5055 (PORT to change)
  *
  * Test controls (not part of the real API):
  *   POST /__mock/config {"healthDelayMs":0,"latencyMs":0,"down":false,"failNext":0,
- *                        "failCode":"rate_limited","failPath":"/api/rounds","leaderboard":true}
+ *                        "failCode":"rate_limited","failPath":"/api/rounds","leaderboard":true,
+ *                        "roundSeconds":{"type":45,"choice":20},"roundsPerGame":8}
  *   GET  /__mock/answer?token=…  (the title for a round token, for automated play)
  *   POST /__mock/seed    (adds fake leaderboard entries)
- *   POST /__mock/reset
+ *   POST /__mock/reset   (also forgets every game)
  */
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 5055)
-const ROUNDS_PER_GAME = 8
-const SECONDS = { type: 45, choice: 20 }
-
+const HEARTS = 3
+const MAX_ATTEMPTS = { type: 3, choice: 1 }
+const GRACE_MS = 2000
 const word = ['Neon', 'Paper', 'Velvet', 'Static', 'Golden', 'Midnight', 'Echo', 'Cobalt', 'Silver', 'Thunder', 'Placeholder', 'Sample', 'Mock', 'Dummy']
 const noun = ['Hearts', 'Skyline', 'Rocket', 'Lanterns', 'Ocean', 'Signal', 'Garden', 'Mirror', 'Highway', 'Satellite', 'River', 'Parade']
 const hiWord = ['Dil', 'Sapna', 'Raat', 'Chanda', 'Safar', 'Barish', 'Tara', 'Pyaar', 'Mausam', 'Kahani']
@@ -63,30 +67,32 @@ for (const p of PACKS) {
 const fake = (s) => [`♪ placeholder lyric line 1 for ${s.songId} ♪`, `♪ placeholder lyric line 2 for ${s.songId} ♪`].join('\n')
 
 // Mirrors backend/lyric_match/config.py and api.py.
-const TOKEN_TTL_MS = 15 * 60 * 1000
-const RECEIPT_MAX_AGE_MS = 60 * 60 * 1000
+const GAME_MAX_AGE_MS = 60 * 60 * 1000
 const MAX_PACKS = 30
 const MAX_EXCLUDE = 200
 const MAX_ID_LENGTH = 64
 const MAX_GUESS_LENGTH = 200
 
-const defaults = { healthDelayMs: 0, latencyMs: 0, down: false, failNext: 0, failCode: 'rate_limited', failPath: '', leaderboard: true }
+const defaults = {
+  healthDelayMs: 0,
+  latencyMs: 0,
+  down: false,
+  failNext: 0,
+  failCode: 'rate_limited',
+  failPath: '',
+  leaderboard: true,
+  roundSeconds: { type: 45, choice: 20 },
+  roundsPerGame: 8,
+}
 let cfg = { ...defaults }
 let scores = []
-let fingerprints = new Set()
-let revealed = new Set()
+/** gameToken -> game */
+let games = new Map()
+/** roundToken -> round */
+let rounds = new Map()
 let healthWoken = false
 
-const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url')
-const dec = (t) => {
-  if (typeof t !== 'string' || !t || t.length > 2048) return null
-  try {
-    const v = JSON.parse(Buffer.from(t, 'base64url').toString())
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : null
-  } catch {
-    return null
-  }
-}
+const newToken = () => crypto.randomUUID().replace(/-/g, '') + Math.random().toString(36).slice(2)
 const isAlnum = (ch) => /[\p{L}\p{N}]/u.test(ch)
 const mask = (title, shown = new Set()) => [...title].map((ch, i) => (isAlnum(ch) && !shown.has(i) ? '_' : ch)).join('')
 const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
@@ -124,9 +130,22 @@ function isBlockedName(name) {
   return BLOCKED_SUBSTRINGS.some((w) => squashed.includes(w)) || lowered.split(/[^a-z]+/).some((w) => BLOCKED_WORDS.has(w))
 }
 
-const ERR = { bad_request: 400, invalid_token: 400, rate_limited: 429, llm_unavailable: 503, leaderboard_unavailable: 503, duplicate_game: 409, not_found: 404, internal_error: 500 }
+const ERR = {
+  bad_request: 400,
+  invalid_token: 400,
+  rate_limited: 429,
+  llm_unavailable: 503,
+  leaderboard_unavailable: 503,
+  duplicate_game: 409,
+  game_over: 409,
+  round_closed: 409,
+  not_found: 404,
+  internal_error: 500,
+}
 const MSG = {
-  invalid_token: 'This round has expired or is invalid. Start a new round.',
+  invalid_token: 'This game or round has expired or is invalid. Start a new game.',
+  game_over: 'This game is over.',
+  round_closed: 'This round is already closed.',
   leaderboard_unavailable: 'The leaderboard is unavailable right now.',
   duplicate_game: 'This game has already been submitted.',
   not_found: 'Not found.',
@@ -200,23 +219,47 @@ function distractors(song, count) {
   return chosen
 }
 
-const POST_PATHS = new Set(['/api/rounds', '/api/rounds/hint', '/api/rounds/check', '/api/rounds/reveal', '/api/scores'])
+const POST_PATHS = new Set(['/api/games', '/api/rounds', '/api/rounds/hint', '/api/rounds/check', '/api/rounds/reveal', '/api/scores'])
 const GET_PATHS = new Set(['/healthz', '/api/meta', '/api/leaderboard'])
 
-/** Claims of a round token, or an error already sent. */
-function claims(res, body, { open }) {
+const answerOf = (song) => ({ songId: song.songId, title: song.title, artist: song.artist, year: song.year, film: song.film })
+const isOver = (g) => g.hearts <= 0 || (g.rounds.length >= g.roundsPerGame && g.rounds.every((r) => r.closed))
+
+/** Closes an open round as a miss: costs a heart. */
+function closeAsMiss(round) {
+  if (round.closed) return
+  round.closed = true
+  round.correct = false
+  round.points = 0
+  round.game.hearts = Math.max(0, round.game.hearts - 1)
+}
+
+/** The game for a token, or an error already sent. */
+function gameOf(res, token) {
+  if (typeof token !== 'string' || !token) {
+    err(res, 'bad_request', 'gameToken is required.')
+    return null
+  }
+  const g = games.get(token)
+  if (!g || Date.now() - g.at > GAME_MAX_AGE_MS) {
+    err(res, 'invalid_token')
+    return null
+  }
+  return g
+}
+
+/** The round for a token, or an error already sent. */
+function roundOf(res, body) {
   if (typeof body.roundToken !== 'string' || !body.roundToken) {
     err(res, 'bad_request', 'roundToken is required.')
     return null
   }
-  const tok = dec(body.roundToken)
-  const song = tok && SONGS.find((s) => s.songId === tok.sid)
-  const age = tok ? Date.now() - tok.at : Infinity
-  if (!song || !(age <= TOKEN_TTL_MS) || (open && revealed.has(tok.rid))) {
+  const r = rounds.get(body.roundToken)
+  if (!r || Date.now() - r.game.at > GAME_MAX_AGE_MS) {
     err(res, 'invalid_token')
     return null
   }
-  return { tok, song }
+  return r
 }
 
 const server = http.createServer(async (req, res) => {
@@ -231,9 +274,8 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, cfg)
   }
   if (path === '/__mock/answer') {
-    const t = dec(url.searchParams.get('token'))
-    const song = t && SONGS.find((x) => x.songId === t.sid)
-    return send(res, song ? 200 : 404, { title: song ? song.title : null })
+    const r = rounds.get(url.searchParams.get('token') ?? '')
+    return send(res, r ? 200 : 404, { title: r ? r.song.title : null })
   }
   if (path === '/__mock/seed') {
     const names = ['Ana', 'Ravi', 'Mo', 'Kiko', 'Lena', 'Arjun', 'Sam', 'Priya', 'Tom', 'Zoe', 'Ishaan', 'Mei']
@@ -247,8 +289,8 @@ const server = http.createServer(async (req, res) => {
   if (path === '/__mock/reset') {
     cfg = { ...defaults }
     scores = []
-    fingerprints = new Set()
-    revealed = new Set()
+    games = new Map()
+    rounds = new Map()
     healthWoken = false
     return send(res, 200, { ok: true })
   }
@@ -281,7 +323,7 @@ const server = http.createServer(async (req, res) => {
       { id: 'en', name: 'English', packs: PACKS.filter((p) => p.lang === 'en').map((p) => ({ id: p.id, name: p.name, count: p.size })) },
       { id: 'hi', name: 'Hindi', packs: PACKS.filter((p) => p.lang === 'hi').map((p) => ({ id: p.id, name: p.name, count: p.size })) },
     ]
-    return send(res, 200, { languages, leaderboard: cfg.leaderboard, roundsPerGame: ROUNDS_PER_GAME, roundSeconds: SECONDS })
+    return send(res, 200, { languages, leaderboard: cfg.leaderboard, roundsPerGame: cfg.roundsPerGame, roundSeconds: cfg.roundSeconds })
   }
 
   if (path === '/api/leaderboard') {
@@ -291,7 +333,7 @@ const server = http.createServer(async (req, res) => {
     const period = url.searchParams.get('period') ?? 'all'
     if (!['all', 'week', 'day'].includes(period)) return err(res, 'bad_request', 'period must be "all", "week" or "day".')
     const rawLimit = url.searchParams.get('limit') ?? '20'
-    if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50) return err(res, 'bad_request', 'limit must be 1 to 50.')
+    if (!/^[0-9]+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50) return err(res, 'bad_request', 'limit must be 1 to 50.')
     const since = period === 'day' ? Date.now() - 86400e3 : period === 'week' ? Date.now() - 7 * 86400e3 : 0
     const rows = scores
       .filter((s) => s.mode === mode && s.at >= since)
@@ -301,12 +343,12 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { entries })
   }
 
-  // POST routes. Only POST /api/rounds accepts an empty body.
+  // POST routes. Only POST /api/games accepts an empty body.
   const raw = await readBody(req)
-  const body = raw === undefined && path === '/api/rounds' ? {} : raw
+  const body = raw === undefined && path === '/api/games' ? {} : raw
   if (!body || typeof body !== 'object' || Array.isArray(body)) return err(res, 'bad_request', 'Request body must be a JSON object.')
 
-  if (path === '/api/rounds') {
+  if (path === '/api/games') {
     const mode = body.mode ?? 'type'
     if (mode !== 'type' && mode !== 'choice') return err(res, 'bad_request', 'mode must be "type" or "choice".')
     const packs = idList(body.packs, MAX_PACKS)
@@ -317,83 +359,130 @@ const server = http.createServer(async (req, res) => {
     let pool = SONGS.filter((s) => packs.length === 0 || packs.includes(s.packId))
     const excl = new Set(exclude)
     const fresh = pool.filter((s) => !excl.has(s.songId))
-    if (fresh.length) pool = fresh
+    // exclude is ignored if it would leave fewer songs than a game needs.
+    if (fresh.length >= cfg.roundsPerGame) pool = fresh
     if (!pool.length) return err(res, 'bad_request', 'No songs are available in the selected packs yet.')
-    const song = pool[Math.floor(Math.random() * pool.length)]
-    const rid = Math.random().toString(36).slice(2)
-    const options = mode === 'choice' ? [...distractors(song, 3), song.title].sort(() => Math.random() - 0.5) : null
-    return send(res, 200, {
-      roundToken: enc({ rid, sid: song.songId, mode, at: Date.now(), limit: SECONDS[mode], letters: 0, artist: false }),
-      lyrics: fake(song),
+    const gameToken = newToken()
+    games.set(gameToken, {
+      token: gameToken,
       mode,
+      pool,
+      hearts: HEARTS,
+      maxAttempts: MAX_ATTEMPTS[mode],
+      roundsPerGame: Math.min(cfg.roundsPerGame, pool.length),
+      rounds: [],
+      used: new Set(),
+      submitted: false,
+      at: Date.now(),
+    })
+    return send(res, 200, { gameToken, mode, roundsPerGame: Math.min(cfg.roundsPerGame, pool.length), hearts: HEARTS, maxAttempts: MAX_ATTEMPTS[mode] })
+  }
+
+  if (path === '/api/rounds') {
+    const g = gameOf(res, body.gameToken)
+    if (!g) return
+    // Asking for a new round while the previous one is open closes it as a miss.
+    const prev = g.rounds.at(-1)
+    if (prev && !prev.closed) closeAsMiss(prev)
+    if (g.hearts <= 0 || g.rounds.length >= g.roundsPerGame) return err(res, 'game_over')
+    const left = g.pool.filter((s) => !g.used.has(s.songId))
+    const song = left[Math.floor(Math.random() * left.length)]
+    g.used.add(song.songId)
+    const limit = cfg.roundSeconds[g.mode] ?? SECONDS[g.mode]
+    const roundToken = newToken()
+    const round = { token: roundToken, game: g, song, index: g.rounds.length, issuedAt: Date.now(), limit, attemptsLeft: g.maxAttempts, letters: 0, artist: false, closed: false, correct: false, points: 0 }
+    g.rounds.push(round)
+    rounds.set(roundToken, round)
+    const options = g.mode === 'choice' ? [...distractors(song, 3), song.title].sort(() => Math.random() - 0.5) : null
+    return send(res, 200, {
+      roundToken,
+      index: round.index,
+      lyrics: fake(song),
+      mode: g.mode,
       language: song.lang,
       packId: song.packId,
       titleLength: song.title.length,
       titleMask: mask(song.title),
       options,
-      timeLimitSeconds: SECONDS[mode],
+      timeLimitSeconds: limit,
+      attemptsLeft: round.attemptsLeft,
+      heartsLeft: g.hearts,
     })
   }
 
   if (path === '/api/scores') {
     if (!cfg.leaderboard) return err(res, 'leaderboard_unavailable')
+    const g = gameOf(res, body.gameToken)
+    if (!g) return
     const name = cleanName(body.name)
     if (!name) return err(res, 'bad_request', 'name must be 1-20 characters: letters, digits, spaces, _, - and . only.')
     if (isBlockedName(name)) return err(res, 'bad_request', 'Please choose a different name.')
-    const list = body.receipts
-    if (!Array.isArray(list) || list.length < 1 || list.length > ROUNDS_PER_GAME || !list.every((r) => typeof r === 'string' && r)) {
-      return err(res, 'bad_request', `receipts must be a list of 1 to ${ROUNDS_PER_GAME} receipts.`)
-    }
-    const receipts = list.map(dec)
-    const fresh = (r) => r && typeof r.rid === 'string' && typeof r.at === 'number' && Date.now() - r.at <= RECEIPT_MAX_AGE_MS && r.at <= Date.now() + 60e3
-    if (!receipts.every(fresh)) return err(res, 'invalid_token', 'A receipt is invalid or has expired.')
-    const modes = new Set(receipts.map((r) => r.mode))
-    if (modes.size !== 1 || !['type', 'choice'].includes(receipts[0].mode)) return err(res, 'bad_request', 'All receipts must be from the same mode.')
-    const rids = receipts.map((r) => r.rid)
-    if (new Set(rids).size !== rids.length) return err(res, 'bad_request', 'Each receipt must be for a different round.')
-    const mode = receipts[0].mode
-    const fingerprint = [mode, ...[...rids].sort()].join('|')
-    const score = streakTotal(receipts)
-    const rank = scores.filter((s) => s.mode === mode && s.score > score).length + 1
-    if (fingerprints.has(fingerprint)) return err(res, 'duplicate_game')
-    fingerprints.add(fingerprint)
-    const entry = { id: crypto.randomUUID(), name, score, mode, correct: receipts.filter((r) => r.correct).length, rounds: receipts.length, at: Date.now() }
+    if (!isOver(g)) return err(res, 'bad_request', 'This game is not over yet.')
+    if (g.submitted) return err(res, 'duplicate_game')
+    g.submitted = true
+    const played = g.rounds.filter((r) => r.closed)
+    const score = streakTotal(played)
+    const rank = scores.filter((s) => s.mode === g.mode && s.score > score).length + 1
+    const entry = { id: crypto.randomUUID(), name, score, mode: g.mode, correct: played.filter((r) => r.correct).length, rounds: played.length, at: Date.now() }
     scores.push(entry)
-    return send(res, 200, { id: entry.id, score, rank })
+    return send(res, 200, { id: entry.id, score, correct: entry.correct, rounds: entry.rounds, rank })
   }
+
+  const round = roundOf(res, body)
+  if (!round) return
+  const g = round.game
+  const { song } = round
 
   if (path === '/api/rounds/reveal') {
-    const c = claims(res, body, { open: false })
-    if (!c) return
-    const { tok, song } = c
-    revealed.add(tok.rid)
-    const answer = { songId: song.songId, title: song.title, artist: song.artist, year: song.year, film: song.film }
-    return send(res, 200, { answer, points: 0, receipt: enc({ rid: tok.rid, mode: tok.mode, points: 0, correct: false, at: tok.at }) })
+    // Revealing a closed round returns the same shape without costing another heart.
+    closeAsMiss(round)
+    return send(res, 200, { closed: true, heartsLeft: g.hearts, gameOver: isOver(g), points: round.points, answer: answerOf(song) })
   }
 
-  const c = claims(res, body, { open: true })
-  if (!c) return
-  const { tok, song } = c
+  if (round.closed) return err(res, 'round_closed')
 
   if (path === '/api/rounds/hint') {
-    if (body.kind === 'artist') return send(res, 200, { kind: 'artist', artist: song.artist, roundToken: enc({ ...tok, artist: true }) })
+    if (body.kind === 'artist') {
+      round.artist = true
+      return send(res, 200, { kind: 'artist', artist: song.artist })
+    }
     if (body.kind !== 'letters') return err(res, 'bad_request', 'kind must be "letters" or "artist".')
     const level = body.level ?? 1
     if (!Number.isInteger(level) || level < 1 || level > 3) return err(res, 'bad_request', 'level must be 1, 2 or 3.')
-    const letters = Math.max(tok.letters, level)
-    return send(res, 200, { kind: 'letters', titleMask: letterMask(song.title, tok.rid, level), roundToken: enc({ ...tok, letters }) })
+    round.letters = Math.max(round.letters, level)
+    return send(res, 200, { kind: 'letters', titleMask: letterMask(song.title, round.token, level) })
   }
 
   // /api/rounds/check
   const guess = body.guess
   if (typeof guess !== 'string' || !guess.trim() || guess.length > MAX_GUESS_LENGTH) return err(res, 'bad_request', `guess must be 1-${MAX_GUESS_LENGTH} characters.`)
-  if (norm(guess) !== norm(song.title)) return send(res, 200, { correct: false, answer: null, points: 0, receipt: null })
-  const elapsed = (Date.now() - tok.at) / 1000
-  const speed = Math.round(50 * Math.max(0, 1 - Math.max(0, elapsed) / tok.limit))
-  const penalty = 15 * tok.letters + (tok.artist ? 20 : 0)
-  const points = Math.max(10, 100 + speed - penalty)
-  const answer = { songId: song.songId, title: song.title, artist: song.artist, year: song.year, film: song.film }
-  return send(res, 200, { correct: true, answer, points, receipt: enc({ rid: tok.rid, mode: tok.mode, points, correct: true, at: tok.at }) })
+  const elapsedMs = Date.now() - round.issuedAt
+  const reply = () =>
+    send(res, 200, {
+      correct: round.correct,
+      closed: round.closed,
+      attemptsLeft: round.attemptsLeft,
+      heartsLeft: g.hearts,
+      gameOver: round.closed && isOver(g),
+      points: round.points,
+      answer: round.closed ? answerOf(song) : null,
+    })
+  if (elapsedMs > round.limit * 1000 + GRACE_MS) {
+    // Too late: the round closes as a miss (the attempt is not used).
+    closeAsMiss(round)
+    return reply()
+  }
+  if (norm(guess) === norm(song.title)) {
+    const speed = Math.round(50 * Math.max(0, 1 - elapsedMs / 1000 / round.limit))
+    const penalty = 15 * round.letters + (round.artist ? 20 : 0)
+    round.closed = true
+    round.correct = true
+    round.points = Math.max(10, 100 + speed - penalty)
+    return reply()
+  }
+  round.attemptsLeft = Math.max(0, round.attemptsLeft - 1)
+  if (round.attemptsLeft === 0) closeAsMiss(round)
+  return reply()
 })
 
 server.listen(PORT, () => {

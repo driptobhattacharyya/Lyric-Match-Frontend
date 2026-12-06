@@ -6,13 +6,19 @@ interface Props {
   interactive: boolean
   checking: boolean
   wrongGuesses: string[]
+  /** Server value: guesses left this round. */
+  attemptsLeft: number
+  maxAttempts: number
   titleLength: number
   onSubmit: (guess: string) => void
   onSkip: () => void
 }
 
-/** Pro mode: a real form with a labelled input; Enter submits. Each wrong guess costs a heart. */
-export function TypeAnswer({ interactive, checking, wrongGuesses, titleLength, onSubmit, onSkip }: Props) {
+/**
+ * Pro mode: a real form with a labelled input; Enter submits. Wrong guesses use up attempts;
+ * only running out of attempts costs a heart.
+ */
+export function TypeAnswer({ interactive, checking, wrongGuesses, attemptsLeft, maxAttempts, titleLength, onSubmit, onSkip }: Props) {
   const [value, setValue] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const shake = useAnimationControls()
@@ -38,9 +44,12 @@ export function TypeAnswer({ interactive, checking, wrongGuesses, titleLength, o
 
   return (
     <form onSubmit={submit} className="space-y-3" noValidate aria-label="Guess the title">
-      <label htmlFor="guess" className="block text-center font-display text-sm font-semibold tracking-wider text-mist uppercase">
-        Type the song title
-      </label>
+      <div className="flex items-center justify-center gap-3">
+        <label htmlFor="guess" className="font-display text-sm font-semibold tracking-wider text-mist uppercase">
+          Type the song title
+        </label>
+        <AttemptPips left={attemptsLeft} max={maxAttempts} />
+      </div>
       <m.div animate={shake} className="flex gap-2">
         <input
           id="guess"
@@ -58,7 +67,7 @@ export function TypeAnswer({ interactive, checking, wrongGuesses, titleLength, o
           maxLength={200}
           placeholder={`${titleLength} characters…`}
           className={`min-h-14 w-full min-w-0 rounded-chunk border-2 bg-night px-4 font-display text-xl text-cloud placeholder:text-mist/70 focus:outline-none focus-visible:border-aqua ${
-            showWrong ? 'border-coral' : 'border-line'
+            showWrong ? 'border-coral' : 'border-line-strong'
           }`}
         />
         <button type="submit" className="btn-chunk btn-aqua shrink-0 px-5" disabled={!value.trim() || !interactive} aria-busy={checking}>
@@ -70,10 +79,10 @@ export function TypeAnswer({ interactive, checking, wrongGuesses, titleLength, o
         <p id="guess-status" className="min-w-0 text-sm text-mist" aria-live="polite">
           {lastWrong ? (
             <span className="text-coral">
-              Not “<span className="break-all">{lastWrong}</span>”. −1 heart
+              Not “<span className="break-all">{lastWrong}</span>”. {attemptsLeft === 1 ? 'Last try!' : `${attemptsLeft} tries left.`}
             </span>
           ) : (
-            'Spelling is forgiving. Wrong guesses cost a heart.'
+            `Spelling is forgiving. ${maxAttempts} tries, then it costs a heart.`
           )}
         </p>
         <button
@@ -82,9 +91,23 @@ export function TypeAnswer({ interactive, checking, wrongGuesses, titleLength, o
           disabled={!interactive}
           className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 font-display font-semibold text-mist transition hover:text-cloud disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <Icon name="flag" size={18} /> Skip
+          <Icon name="flag" size={18} /> Skip · −1 heart
         </button>
       </div>
     </form>
+  )
+}
+
+/** Small pips: one per attempt, filled while still available. */
+function AttemptPips({ left, max }: { left: number; max: number }) {
+  return (
+    <span className="flex items-center gap-1" role="img" aria-label={`${left} of ${max} tries left`}>
+      {Array.from({ length: max }, (_, i) => (
+        <span
+          key={i}
+          className={`size-2.5 rounded-full border-2 transition-colors ${i < left ? 'border-aqua bg-aqua' : 'border-line-strong bg-transparent'}`}
+        />
+      ))}
+    </span>
   )
 }

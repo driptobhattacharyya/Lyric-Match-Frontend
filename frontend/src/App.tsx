@@ -24,7 +24,7 @@ function loadOwnEntry(): OwnEntry | null {
   const raw = readJson(KEYS.lastEntry) as Partial<OwnEntry> | null
   if (!raw || (raw.mode !== 'type' && raw.mode !== 'choice') || typeof raw.name !== 'string') return null
   if (typeof raw.score !== 'number' || typeof raw.rank !== 'number') return null
-  return { mode: raw.mode, name: raw.name, score: raw.score, rank: raw.rank }
+  return { mode: raw.mode, name: raw.name, score: raw.score, rank: raw.rank, at: typeof raw.at === 'number' ? raw.at : undefined }
 }
 
 export function App() {
@@ -45,6 +45,13 @@ export function App() {
         : phase === 'warming' && state.results.length === 0 && !state.round
           ? 'warming'
           : 'game'
+
+  // Once fresh meta has loaded, forget pack ids the server no longer has (a stale id would fail every game).
+  const freshPacks = metaStatus === 'ready' ? effectivePacks(settings.packs, meta) : null
+  const stalePacks = freshPacks !== null && freshPacks.join() !== settings.packs.join()
+  useEffect(() => {
+    if (stalePacks && freshPacks) update({ packs: freshPacks })
+  })
 
   // Each screen starts at the top (the previous one may have been scrolled).
   useEffect(() => {
@@ -98,7 +105,13 @@ export function App() {
               onLeaderboard={() => openLeaderboard(API_MODE[state.config.difficulty])}
               onNameSaved={(playerName) => update({ playerName })}
               onSubmitted={(name, result) => {
-                const entry: OwnEntry = { mode: API_MODE[state.config.difficulty], name, score: result.score, rank: result.rank }
+                const entry: OwnEntry = {
+                  mode: API_MODE[state.config.difficulty],
+                  name,
+                  score: result.score,
+                  rank: result.rank,
+                  at: Date.now(),
+                }
                 setOwn(entry)
                 writeJson(KEYS.lastEntry, entry)
               }}

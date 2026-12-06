@@ -10,6 +10,8 @@ export interface OwnEntry {
   name: string
   score: number
   rank: number
+  /** When it was submitted (epoch ms), so it is only mentioned for periods it falls in. */
+  at?: number
 }
 
 interface Props {
@@ -48,7 +50,14 @@ export function LeaderboardSheet({ initialMode, own, onClose }: Props) {
     return () => ctrl.abort()
   }, [mode, period, key])
 
-  const isOwn = (e: LeaderboardEntry) => !!own && own.mode === mode && own.name === e.name && own.score === e.score
+  const ownInPeriod = !!own && own.mode === mode && inPeriod(own.at, period)
+  const isOwn = (e: LeaderboardEntry) => ownInPeriod && own.name === e.name && own.score === e.score
+  const status =
+    current.status === 'loading'
+      ? 'Loading scores'
+      : current.status === 'error'
+        ? 'Couldn’t load scores'
+        : `${current.entries.length} ${current.entries.length === 1 ? 'score' : 'scores'} loaded`
 
   return (
     <Modal title="Leaderboard" onClose={onClose}>
@@ -71,7 +80,10 @@ export function LeaderboardSheet({ initialMode, own, onClose }: Props) {
         <Segmented label="Period" options={PERIODS} value={period} onChange={setPeriod} small />
       </div>
 
-      <div className="mt-4 min-h-80" aria-live="polite" aria-busy={current.status === 'loading'}>
+      <p className="sr-only" role="status">
+        {status}
+      </p>
+      <div className="mt-4 min-h-80" aria-busy={current.status === 'loading'}>
         {current.status === 'loading' && (
           <ul className="space-y-2" aria-label="Loading scores">
             {Array.from({ length: 6 }, (_, i) => (
@@ -120,9 +132,9 @@ export function LeaderboardSheet({ initialMode, own, onClose }: Props) {
                   >
                     <RankBadge rank={e.rank} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-display font-semibold">
-                        {e.name}
-                        {mine && <span className="ml-2 rounded-full bg-sun px-2 text-xs font-bold text-ink">You</span>}
+                      <p className="flex min-w-0 items-center gap-2 font-display font-semibold">
+                        <span className="min-w-0 truncate">{e.name}</span>
+                        {mine && <span className="shrink-0 rounded-full bg-sun px-2 text-xs font-bold text-ink">You</span>}
                       </p>
                       <p className="text-xs text-mist">
                         {e.correct}/{e.rounds} right{e.createdAt ? ` · ${relative(e.createdAt)}` : ''}
@@ -135,7 +147,7 @@ export function LeaderboardSheet({ initialMode, own, onClose }: Props) {
             </AnimatePresence>
           </ol>
         )}
-        {own && own.mode === mode && current.status === 'ready' && !current.entries.some(isOwn) && (
+        {own && ownInPeriod && period === 'all' && current.status === 'ready' && !current.entries.some(isOwn) && (
           <p className="mt-3 text-center text-sm text-mist">
             Your latest entry: <strong className="text-cloud">#{own.rank}</strong> with {own.score.toLocaleString('en-US')} pts
           </p>
@@ -152,6 +164,14 @@ function RankBadge({ rank }: { rank: number }) {
       {rank}
     </span>
   )
+}
+
+function inPeriod(at: number | undefined, period: Period): boolean {
+  if (period === 'all') return true
+  if (!at) return false
+  const now = new Date()
+  if (period === 'day') return new Date(at).toISOString().slice(0, 10) === now.toISOString().slice(0, 10)
+  return Date.now() - at < 7 * 24 * 3600_000
 }
 
 function relative(iso: string): string {
@@ -175,15 +195,14 @@ interface SegmentedProps<T extends string> {
 
 function Segmented<T extends string>({ label, options, value, onChange, small }: SegmentedProps<T>) {
   return (
-    <div role="tablist" aria-label={label} className="grid auto-cols-fr grid-flow-col gap-1 rounded-2xl bg-ink/60 p-1">
+    <div role="group" aria-label={label} className="grid auto-cols-fr grid-flow-col gap-1 rounded-2xl bg-ink/60 p-1">
       {options.map((o) => {
         const on = o.id === value
         return (
           <button
             key={o.id}
             type="button"
-            role="tab"
-            aria-selected={on}
+            aria-pressed={on}
             onClick={() => onChange(o.id)}
             className={`relative cursor-pointer rounded-xl font-display font-semibold transition-colors ${small ? 'min-h-10 text-sm' : 'min-h-11'} ${
               on ? 'text-ink' : 'text-mist hover:text-cloud'

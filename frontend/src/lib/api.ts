@@ -4,6 +4,7 @@ import type {
   ApiMode,
   CheckResponse,
   ErrorCode,
+  GameInfo,
   HintKind,
   HintResponse,
   Language,
@@ -41,6 +42,8 @@ const KNOWN: readonly ErrorCode[] = [
   'llm_unavailable',
   'leaderboard_unavailable',
   'duplicate_game',
+  'game_over',
+  'round_closed',
   'not_found',
   'internal_error',
 ]
@@ -52,6 +55,8 @@ const FRIENDLY: Record<ErrorCode, string> = {
   llm_unavailable: 'The lyric machine is catching its breath. Try again in a moment.',
   leaderboard_unavailable: 'The leaderboard is offline right now. Your game still counts here.',
   duplicate_game: 'This game is already on the leaderboard.',
+  game_over: 'This game is over.',
+  round_closed: 'This round is already over.',
   not_found: 'Could not find that.',
   internal_error: 'The server hit a wrong note.',
   network: 'Cannot reach the server. Check your connection.',
@@ -118,9 +123,7 @@ function toApiError(status: number, data: unknown): ApiError {
       ? 'rate_limited'
       : status === 503
         ? 'llm_unavailable'
-        : status === 409
-          ? 'duplicate_game'
-          : status === 404
+        : status === 404
             ? 'not_found'
             : status >= 500
               ? 'internal_error'
@@ -189,22 +192,33 @@ export async function health(signal?: AbortSignal): Promise<void> {
 }
 
 export async function getMeta(signal?: AbortSignal): Promise<Meta> {
-  const r = await call<Record<string, unknown>>('/api/meta', undefined, { signal })
-  if (!Array.isArray(r.languages)) invalid()
+  const r = await call<unknown>('/api/meta', undefined, { signal })
+  return parseMeta(r) ?? invalid()
+}
+
+/**
+ * Normalises an untrusted /api/meta body (from the network or from a cache written by any
+ * older app version) into a Meta the UI can trust, or null when it is unusable.
+ */
+export function parseMeta(raw: unknown): Meta | null {
+  const r = raw as Record<string, unknown> | null
+  if (!r || typeof r !== 'object' || !Array.isArray(r.languages)) return null
   const languages: Language[] = (r.languages as unknown[]).flatMap((l) => {
-    const lang = l as Record<string, unknown>
-    if (!isStr(lang?.id) || !isStr(lang.name) || !Array.isArray(lang.packs)) return []
+    const lang = l as Record<string, unknown> | null
+    if (!lang || typeof lang !== 'object' || !isStr(lang.id) || !isStr(lang.name) || !Array.isArray(lang.packs)) return []
     const packs = (lang.packs as unknown[]).flatMap((p) => {
-      const pack = p as Record<string, unknown>
-      return pack && isStr(pack.id) && isStr(pack.name) ? [{ id: pack.id, name: pack.name, count: isNum(pack.count) ? pack.count : 0 }] : []
+      const pack = p as Record<string, unknown> | null
+      return pack && typeof pack === 'object' && isStr(pack.id) && isStr(pack.name)
+        ? [{ id: pack.id, name: pack.name, count: isNum(pack.count) && pack.count >= 0 ? pack.count : 0 }]
+        : []
     })
     return [{ id: lang.id, name: lang.name, packs }]
   })
-  const secs = (r.roundSeconds ?? {}) as Record<string, unknown>
+  const secs = (r.roundSeconds && typeof r.roundSeconds === 'object' ? r.roundSeconds : {}) as Record<string, unknown>
   return {
     languages,
     leaderboard: r.leaderboard === true,
-    roundsPerGame: isNum(r.roundsPerGame) && r.roundsPerGame > 0 ? Math.floor(r.roundsPerGame) : 8,
+    roundsPerGame: isNum(r.roundsPerGame) && r.roundsPerGame > 0 ? Math.min(50, Math.floor(r.roundsPerGame)) : 8,
     roundSeconds: {
       type: isNum(secs.type) && secs.type > 0 ? secs.type : 45,
       choice: isNum(secs.choice) && secs.choice > 0 ? secs.choice : 20,
@@ -212,20 +226,31 @@ export async function getMeta(signal?: AbortSignal): Promise<Meta> {
   }
 }
 
-export async function createRound(
-  mode: ApiMode,
-  packs: string[],
-  exclude: string[],
-  signal?: AbortSignal,
-): Promise<RoundPayload> {
-  const r = await call<Record<string, unknown>>('/api/rounds', { mode, packs, exclude }, { signal })
+const posInt = (v: unknown, fallback: number) => (isNum(v) && v >= 0 ? Math.floor(v) : fallback)
+
+export async function createGame(mode: ApiMode, packs: string[], exclude: string[], signal?: AbortSignal): Promise<GameInfo> {
+  const r = await call<Record<string, unknown>>('/api/games', { mode, packs, exclude }, { signal })
+  if (!isStr(r.gameToken) || !r.gameToken) invalid()
+  const gameMode: ApiMode = r.mode === 'choice' || r.mode === 'type' ? r.mode : mode
+  return {
+    gameToken: r.gameToken,
+    mode: gameMode,
+    roundsPerGame: Math.max(1, posInt(r.roundsPerGame, 8)),
+    hearts: Math.max(1, posInt(r.hearts, 3)),
+    maxAttempts: Math.max(1, posInt(r.maxAttempts, gameMode === 'choice' ? 1 : 3)),
+  }
+}
+
+export async function createRound(gameToken: string, signal?: AbortSignal): Promise<RoundPayload> {
+  const r = await call<Record<string, unknown>>('/api/rounds', { gameToken }, { signal })
   const options = r.options
   const optionsOk = options === null || options === undefined || (Array.isArray(options) && options.every(isStr))
   if (!isStr(r.roundToken) || !isStr(r.lyrics) || !isStr(r.titleMask) || !optionsOk) invalid()
-  const roundMode: ApiMode = r.mode === 'choice' || r.mode === 'type' ? r.mode : mode
+  const roundMode: ApiMode = r.mode === 'choice' ? 'choice' : 'type'
   if (roundMode === 'choice' && !Array.isArray(options)) invalid()
   return {
     roundToken: r.roundToken,
+    index: posInt(r.index, 0),
     lyrics: r.lyrics,
     mode: roundMode,
     language: isStr(r.language) ? r.language : 'en',
@@ -234,38 +259,59 @@ export async function createRound(
     titleMask: r.titleMask,
     options: Array.isArray(options) ? (options as string[]) : null,
     timeLimitSeconds: isNum(r.timeLimitSeconds) && r.timeLimitSeconds > 0 ? r.timeLimitSeconds : 0,
+    attemptsLeft: posInt(r.attemptsLeft, roundMode === 'choice' ? 1 : 3),
+    heartsLeft: posInt(r.heartsLeft, 3),
   }
 }
 
 export async function requestHint(roundToken: string, kind: HintKind, level: number, signal?: AbortSignal): Promise<HintResponse> {
   const body = kind === 'letters' ? { roundToken, kind, level } : { roundToken, kind }
   const r = await call<Record<string, unknown>>('/api/rounds/hint', body, { signal })
-  if (!isStr(r.roundToken)) invalid()
-  if (r.kind === 'letters' && isStr(r.titleMask)) return { kind: 'letters', titleMask: r.titleMask, roundToken: r.roundToken }
-  if (r.kind === 'artist' && isStr(r.artist)) return { kind: 'artist', artist: r.artist, roundToken: r.roundToken }
+  if (r.kind === 'letters' && isStr(r.titleMask)) return { kind: 'letters', titleMask: r.titleMask }
+  if (r.kind === 'artist' && isStr(r.artist)) return { kind: 'artist', artist: r.artist }
   return invalid()
 }
 
 export async function checkGuess(roundToken: string, guess: string, signal?: AbortSignal): Promise<CheckResponse> {
   const r = await call<Record<string, unknown>>('/api/rounds/check', { roundToken, guess }, { signal })
-  if (typeof r.correct !== 'boolean') invalid()
-  if (!r.correct) return { correct: false, answer: null, points: 0, receipt: null }
+  if (typeof r.correct !== 'boolean' || !isNum(r.heartsLeft) || !isNum(r.attemptsLeft)) invalid()
+  const closed = r.closed === true || r.correct
   const answer = toAnswer(r.answer)
-  if (!answer || !isStr(r.receipt) || !isNum(r.points)) invalid()
-  return { correct: true, answer, points: Math.max(0, Math.round(r.points)), receipt: r.receipt }
+  // A closed round always reveals its answer.
+  if (closed && !answer) invalid()
+  return {
+    correct: r.correct,
+    closed,
+    attemptsLeft: posInt(r.attemptsLeft, 0),
+    heartsLeft: posInt(r.heartsLeft, 0),
+    gameOver: r.gameOver === true,
+    points: r.correct && isNum(r.points) ? Math.max(0, Math.round(r.points)) : 0,
+    answer: closed ? answer : null,
+  }
 }
 
 export async function revealAnswer(roundToken: string, signal?: AbortSignal): Promise<RevealResponse> {
   const r = await call<Record<string, unknown>>('/api/rounds/reveal', { roundToken }, { signal })
   const answer = toAnswer(r.answer)
-  if (!answer || !isStr(r.receipt)) invalid()
-  return { answer, points: 0, receipt: r.receipt }
+  if (!answer || !isNum(r.heartsLeft)) invalid()
+  return {
+    heartsLeft: posInt(r.heartsLeft, 0),
+    gameOver: r.gameOver === true,
+    points: isNum(r.points) ? Math.max(0, Math.round(r.points)) : 0,
+    answer,
+  }
 }
 
-export async function submitScore(name: string, receipts: string[], signal?: AbortSignal): Promise<ScoreSubmission> {
-  const r = await call<Record<string, unknown>>('/api/scores', { name, receipts }, { signal })
+export async function submitScore(gameToken: string, name: string, signal?: AbortSignal): Promise<ScoreSubmission> {
+  const r = await call<Record<string, unknown>>('/api/scores', { gameToken, name }, { signal })
   if (!isStr(r.id) || !isNum(r.score) || !isNum(r.rank)) invalid()
-  return { id: r.id, score: r.score, rank: r.rank }
+  return {
+    id: r.id,
+    score: r.score,
+    correct: posInt(r.correct, 0),
+    rounds: posInt(r.rounds, 0),
+    rank: r.rank,
+  }
 }
 
 export async function getLeaderboard(mode: ApiMode, period: Period, limit = 20, signal?: AbortSignal): Promise<LeaderboardEntry[]> {

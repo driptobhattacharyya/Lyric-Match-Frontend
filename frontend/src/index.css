@@ -10,6 +10,8 @@
   --color-night: #1b1640;
   --color-plum: #261f58;
   --color-line: #3a3180;
+  /* Borders that identify a control on their own (inputs, radios): >= 3:1 on night and ink. */
+  --color-line-strong: #7a6fd0;
   --color-mist: #b8b1e8;
   --color-cloud: #f5f2ff;
 
@@ -81,10 +83,17 @@
   body {
     @apply bg-ink font-sans text-cloud antialiased;
     min-height: 100dvh;
+  }
+  /* A fixed layer instead of background-attachment: fixed (which repaints on every scroll on Android). */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
     background-image:
       radial-gradient(60rem 40rem at 110% -10%, rgb(155 123 255 / 0.22), transparent 60%),
       radial-gradient(50rem 36rem at -20% 110%, rgb(255 79 139 / 0.16), transparent 60%);
-    background-attachment: fixed;
   }
   :focus-visible {
     outline: 3px solid var(--color-aqua);
@@ -164,6 +173,13 @@
     background: linear-gradient(90deg, var(--color-plum) 0%, #352b78 50%, var(--color-plum) 100%);
     background-size: 200% 100%;
     @apply animate-shimmer rounded-xl;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --color-mist: #d6d1f5;
+    --color-line: #7a6fd0;
   }
 }
 

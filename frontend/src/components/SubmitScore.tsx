@@ -5,7 +5,8 @@ import * as api from '../lib/api'
 import { Icon } from './Icon'
 
 interface Props {
-  receipts: string[]
+  /** The finished game; the server scores it from its own records. */
+  gameToken: string
   initialName: string
   onNameSaved: (name: string) => void
   onSubmitted: (name: string, result: ScoreSubmission) => void
@@ -19,8 +20,8 @@ type Sub =
   | { status: 'duplicate' }
   | { status: 'error'; failure: ApiFailure }
 
-/** Name form that posts the game's receipts to the leaderboard and shows the rank. */
-export function SubmitScore({ receipts, initialName, onNameSaved, onSubmitted, onView }: Props) {
+/** Name form that posts the finished game to the leaderboard and shows the rank. */
+export function SubmitScore({ gameToken, initialName, onNameSaved, onSubmitted, onView }: Props) {
   const [name, setName] = useState(initialName)
   const [sub, setSub] = useState<Sub>({ status: 'idle' })
   const [touched, setTouched] = useState(false)
@@ -40,7 +41,7 @@ export function SubmitScore({ receipts, initialName, onNameSaved, onSubmitted, o
     ctrl.current = c
     setSub({ status: 'sending' })
     try {
-      const result = await api.submitScore(clean, receipts, c.signal)
+      const result = await api.submitScore(gameToken, clean, c.signal)
       if (c.signal.aborted) return
       setSub({ status: 'done', result })
       onSubmitted(clean, result)
@@ -72,7 +73,9 @@ export function SubmitScore({ receipts, initialName, onNameSaved, onSubmitted, o
         <div className="min-w-0 flex-1">
           <p className="font-display text-lg font-bold">{done ? `You’re #${sub.result.rank} on the board!` : 'Already on the board'}</p>
           <p className="text-sm text-mist">
-            {done ? `Verified score: ${sub.result.score.toLocaleString('en-US')} pts` : 'This game was submitted before. Play again to set a new score.'}
+            {done
+              ? `Verified: ${sub.result.score.toLocaleString('en-US')} pts · ${sub.result.correct}/${sub.result.rounds} correct`
+              : 'This game was submitted before. Play again to set a new score.'}
           </p>
         </div>
         <button type="button" onClick={onView} className="btn-chunk btn-ghost min-h-12 shrink-0 px-4 text-sm">
@@ -103,13 +106,13 @@ export function SubmitScore({ receipts, initialName, onNameSaved, onSubmitted, o
             if (sub.status === 'error') setSub({ status: 'idle' })
           }}
           onBlur={() => setTouched(true)}
-          maxLength={20}
+          maxLength={40}
           autoComplete="nickname"
           placeholder="Your name"
           aria-invalid={!!shownError && !unavailable}
           aria-describedby="name-help"
           className={`min-h-14 w-full min-w-0 rounded-chunk border-2 bg-ink px-4 font-display text-lg text-cloud placeholder:text-mist/70 focus:outline-none focus-visible:border-aqua ${
-            shownError && !unavailable ? 'border-coral' : 'border-line'
+            shownError && !unavailable ? 'border-coral' : 'border-line-strong'
           }`}
         />
         <button type="submit" className="btn-chunk btn-sun shrink-0 px-5" disabled={sub.status === 'sending'} aria-busy={sub.status === 'sending'}>

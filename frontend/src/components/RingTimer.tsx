@@ -19,7 +19,7 @@ export function RingTimer({ remainingMs, durationMs, paused }: Props) {
     <m.div
       className="relative grid size-16 shrink-0 place-items-center"
       role="timer"
-      aria-label={`${secs} seconds left${paused ? ', paused' : ''}`}
+      aria-label={`${secs} seconds left${paused ? ', stopped' : ''}`}
       animate={urgent ? { scale: [1, 1.08, 1] } : { scale: 1 }}
       transition={urgent ? { duration: 1, repeat: Infinity } : { duration: 0.2 }}
     >

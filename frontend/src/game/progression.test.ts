@@ -28,7 +28,8 @@ function result(i: number, correct: boolean, extra: Partial<RoundResult> = {}): 
     basePoints: correct ? 100 : 0,
     multiplier: 1,
     points: correct ? 100 : 0,
-    receipt: `r${i}`,
+    heartsLeft: 3,
+    heartLost: !correct,
     ...extra,
   }
 }
@@ -164,5 +165,12 @@ describe('parseProfile', () => {
     expect(parsed.xp).toBe(420)
     expect(parsed.gamesPlayed).toBe(0)
     expect(parsed.badges).toEqual({ first_note: '2026-11-01' })
+  })
+})
+
+describe('corrupt storage', () => {
+  test('a huge xp value cannot hang levelInfo', () => {
+    expect(levelInfo(1e300).level).toBeGreaterThan(1)
+    expect(parseProfile({ version: 1, xp: 1e300 }).xp).toBeLessThanOrEqual(1e9)
   })
 })

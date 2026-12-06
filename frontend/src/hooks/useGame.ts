@@ -24,15 +24,20 @@ export function useGame() {
     const { signal } = ctrl
     const { seq, req } = request
     const onFail = (err: unknown) => {
-      if (!signal.aborted) dispatch({ type: 'REQUEST_FAIL', seq, failure: api.toFailure(err) })
+      if (!signal.aborted) dispatch({ type: 'REQUEST_FAIL', seq, failure: api.toFailure(err), at: Date.now(), today: dayKey(new Date()) })
     }
     switch (req.kind) {
       case 'health':
         api.health(signal).then(() => !signal.aborted && dispatch({ type: 'HEALTH_OK', seq }), onFail)
         break
+      case 'game':
+        api
+          .createGame(req.mode, req.packs, req.exclude, signal)
+          .then((game) => !signal.aborted && dispatch({ type: 'GAME_OK', seq, game }), onFail)
+        break
       case 'round':
         api
-          .createRound(req.mode, req.packs, req.exclude, signal)
+          .createRound(req.gameToken, signal)
           .then((data) => !signal.aborted && dispatch({ type: 'ROUND_OK', seq, data, at: Date.now() }), onFail)
         break
       case 'hint':
@@ -46,7 +51,7 @@ export function useGame() {
           .then((response) => !signal.aborted && dispatch({ type: 'CHECK_OK', seq, response, at: Date.now() }), onFail)
         break
       case 'reveal':
-        api.revealAnswer(req.token, signal).then((response) => !signal.aborted && dispatch({ type: 'REVEAL_OK', seq, response }), onFail)
+        api.revealAnswer(req.token, signal).then((response) => !signal.aborted && dispatch({ type: 'REVEAL_OK', seq, response, at: Date.now() }), onFail)
         break
     }
     return () => ctrl.abort()
@@ -66,6 +71,7 @@ export function useGame() {
       timeUp: (roundId: number) => dispatch({ type: 'TIME_UP', roundId, at: Date.now() }),
       next: () => dispatch({ type: 'CONTINUE', today: dayKey(new Date()) }),
       retry: () => dispatch({ type: 'RETRY' }),
+      end: () => dispatch({ type: 'END', today: dayKey(new Date()) }),
       quit: () => dispatch({ type: 'QUIT' }),
       ping: () => dispatch({ type: 'PING' }),
     }),

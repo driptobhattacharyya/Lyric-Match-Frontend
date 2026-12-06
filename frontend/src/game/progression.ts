@@ -51,9 +51,12 @@ export interface LevelInfo {
   progress: number
 }
 
+/** Upper bound for stored XP: corrupt huge values would otherwise make levelInfo spin forever. */
+export const MAX_XP = 1_000_000_000
+
 export function levelInfo(totalXp: number): LevelInfo {
   let level = 1
-  let rest = Math.max(0, Math.floor(totalXp))
+  let rest = Math.min(MAX_XP, Math.max(0, Math.floor(Number.isFinite(totalXp) ? totalXp : 0)))
   while (rest >= xpToNext(level)) {
     rest -= xpToNext(level)
     level += 1
@@ -256,7 +259,7 @@ export function parseProfile(raw: unknown): Profile {
   }
   return {
     version: 1,
-    xp: num(r.xp),
+    xp: Math.min(MAX_XP, num(r.xp)),
     gamesPlayed: num(r.gamesPlayed),
     roundsPlayed: num(r.roundsPlayed),
     roundsCorrect: num(r.roundsCorrect),
