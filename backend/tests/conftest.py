@@ -21,7 +21,7 @@ class StubGenerator:
         self.songs = []
         self._responses = list(responses or [])
 
-    def generate(self, song):
+    def generate(self, song, timeout=None):
         self.calls.append(song.id)
         self.songs.append(song)
         if self._responses:

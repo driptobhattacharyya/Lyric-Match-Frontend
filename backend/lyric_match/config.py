@@ -49,10 +49,15 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "IS_PRODUCTION": bool(env("RENDER")) or env("APP_ENV", "").lower() == "production",
         "GEMINI_API_KEY": env("GEMINI_API_KEY") or None,
         "GEMINI_MODEL": env("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL,
-        "GEMINI_TIMEOUT_SECONDS": _float("GEMINI_TIMEOUT_SECONDS", 12.0),
+        "GEMINI_TIMEOUT_SECONDS": _float("GEMINI_TIMEOUT_SECONDS", 8.0),
+        # Gemini thinking level ("low" keeps latency and cost down); empty to omit.
+        "GEMINI_THINKING_LEVEL": env("GEMINI_THINKING_LEVEL", "low").strip() or None,
         "OPENAI_API_KEY": env("OPENAI_API_KEY") or None,
         "OPENAI_MODEL": env("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL,
-        "OPENAI_TIMEOUT_SECONDS": _float("OPENAI_TIMEOUT_SECONDS", 12.0),
+        "OPENAI_TIMEOUT_SECONDS": _float("OPENAI_TIMEOUT_SECONDS", 8.0),
+        # One POST /api/rounds never spends longer than this generating lyrics
+        # (the frontend gives up after 20 s); then it serves cache or fails fast.
+        "ROUND_DEADLINE_SECONDS": _float("ROUND_DEADLINE_SECONDS", 12.0),
         # "low" suits reasoning models (GPT-5 family); set empty for models without reasoning.
         "OPENAI_REASONING_EFFORT": env("OPENAI_REASONING_EFFORT", "low").strip() or None,
         "FAKE_LLM": _bool("FAKE_LLM", False),

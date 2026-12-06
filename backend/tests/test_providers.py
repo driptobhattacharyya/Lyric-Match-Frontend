@@ -8,6 +8,7 @@ from conftest import StubGenerator, assert_error, new_round
 from lyric_match.llm import (
     FakeGenerator,
     GeminiGenerator,
+    GenerationError,
     OpenAIGenerator,
     build_prompt,
     clean_snippet,
@@ -21,7 +22,11 @@ HI_SONG = Song("def", "Chaand Ki Raat", "Kalpit Gayak", 1995, "hi", "hi-one", "K
 
 def test_clean_snippet_rejects_devanagari_and_other_scripts():
     assert clean_snippet("placeholder romanised line\nanother line") is not None
-    assert clean_snippet("café naïve line") is not None
+    assert clean_snippet("café naïve line\nsecond line") is not None
+    # The contract promises two to four lines (audit-backend M7).
+    assert clean_snippet("just one line here") is None
+    assert clean_snippet("one\n\n  \n") is None
+    assert clean_snippet("1\n2\n3\n4\n5") == "1\n2\n3\n4"
     assert clean_snippet(DEVANAGARI) is None
     assert clean_snippet("mixed line तुम\nline two") is None
     assert clean_snippet("مرحبا line") is None
@@ -173,14 +178,17 @@ def test_openai_handles_bad_output_and_errors(caplog):
             RuntimeError("boom sk-dummy"),
         ]
     )
-    for _ in range(6):
+    for _ in range(5):
         assert gen.generate(EN_SONG) is None
-    assert "sk-dummy" not in caplog.text
+    with pytest.raises(GenerationError) as info:
+        gen.generate(EN_SONG)
+    assert "sk-dummy" not in caplog.text and "sk-dummy" not in str(info.value)
 
 
 def test_openai_client_built_with_timeout():
     gen = OpenAIGenerator("sk-dummy", "m", 7)
     client = gen._get_client()
-    assert client.timeout == 7 and client.max_retries == 1
+    # No SDK retries: a 429 with Retry-After must never sleep inside a request.
+    assert client.timeout == 7 and client.max_retries == 0
     assert not OpenAIGenerator(None, "m", 7).available
     assert OpenAIGenerator(None, "m", 7).generate(EN_SONG) is None

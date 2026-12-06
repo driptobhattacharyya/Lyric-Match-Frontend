@@ -1,3 +1,4 @@
+import pytest
 from conftest import StubGenerator, new_round
 
 ORIGIN = "https://lyricmatch.example.com"
@@ -213,6 +214,8 @@ def _gemini_with(texts):
 
 
 def test_gemini_parses_json_and_handles_none_and_errors(app):
+    from lyric_match.llm import GenerationError
+
     song = app.extensions["lyric_match"].catalogue.songs[0]
     gen, models = _gemini_with(
         [
@@ -227,7 +230,9 @@ def test_gemini_parses_json_and_handles_none_and_errors(app):
     assert gen.generate(song) is None
     assert gen.generate(song) is None
     assert gen.generate(song) is None
-    assert gen.generate(song) is None
+    with pytest.raises(GenerationError) as info:
+        gen.generate(song)
+    assert "secret" not in str(info.value)
     assert song.title in models.prompts[0]
 
 
@@ -240,8 +245,6 @@ def test_llm_exception_text_never_reaches_client(make_app):
 
 
 def test_production_requires_secret_key(make_app):
-    import pytest
-
     with pytest.raises(RuntimeError):
         make_app(SECRET_KEY=None, IS_PRODUCTION=True)
     assert make_app(SECRET_KEY=None).test_client().get("/healthz").status_code == 200

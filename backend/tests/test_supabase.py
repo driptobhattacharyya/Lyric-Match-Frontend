@@ -122,15 +122,20 @@ def test_invalid_stored_snippets_ignored(make_db_app, db):
 
 
 @pytest.mark.parametrize("failure", ["500", "network"])
-def test_database_errors_degrade_to_memory(make_db_app, db, failure):
-    db.fail = failure
+def test_database_errors_fail_closed_for_the_llm_budget(make_db_app, db, failure):
+    """The persistent LLM budget fails closed (audit-security M1): no Supabase,
+    no new LLM spend; snippets already in memory are still served."""
     generator = StubGenerator()
     app = make_db_app(SNIPPET_GENERATOR=generator)
-    client = app.test_client()
-    for _ in range(3):
-        new_round(client)
-    assert len(generator.calls) == 3
-    assert db.snippets == []
+    snippets = app.extensions["lyric_match"].snippets
+    song, exclude = _only(app, "Glass Harbour")
+    assert snippets.pick_round([song]) is not None
+    assert len(generator.calls) == 1 and db.llm_usage
+    db.fail = failure
+    other = next(s for s in app.extensions["lyric_match"].catalogue.songs if s is not song)
+    assert snippets.pick_round([other]) is None
+    assert len(generator.calls) == 1
+    assert snippets.pick_round([song, other])[0] is song
 
 
 def test_fake_db_never_calls_supabase(make_db_app, db):

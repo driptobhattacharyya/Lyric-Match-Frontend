@@ -22,7 +22,12 @@ from .llm import FakeGenerator, GeminiGenerator, OpenAIGenerator
 from .snippets import DailyBudget, SnippetCache, SnippetService, load_cache_file
 from .songs import Catalogue
 from .state import AppState, RevealedRounds
-from .supabase import PostgrestClient, SupabaseLeaderboard, SupabaseSnippetStore
+from .supabase import (
+    PersistentBudget,
+    PostgrestClient,
+    SupabaseLeaderboard,
+    SupabaseSnippetStore,
+)
 from .tokens import ReceiptCodec, TokenCodec
 
 log = logging.getLogger("lyric_match")
@@ -64,6 +69,7 @@ def _build_generators(settings: dict[str, Any]) -> list:
             api_key=settings["GEMINI_API_KEY"],
             model=settings["GEMINI_MODEL"],
             timeout_seconds=settings["GEMINI_TIMEOUT_SECONDS"],
+            thinking_level=settings["GEMINI_THINKING_LEVEL"],
         ),
         OpenAIGenerator(
             api_key=settings["OPENAI_API_KEY"],
@@ -99,12 +105,26 @@ def _build_snippets(settings: dict[str, Any], db: PostgrestClient | None) -> Sni
         initial = load_cache_file(settings["SNIPPET_CACHE_PATH"])
         if store is None and db is not None:
             store = SupabaseSnippetStore(db)
+    limit = settings["MAX_LLM_CALLS_PER_DAY"]
+    if db is not None and any(g.uses_quota and g.available for g in generators):
+        budget = PersistentBudget(db, limit)
+    else:
+        if any(g.uses_quota and g.available for g in generators):
+            log.warning(
+                "llm_budget_in_memory: without Supabase MAX_LLM_CALLS_PER_DAY is counted per "
+                "process and resets on restart; set provider-side spend caps"
+            )
+        budget = DailyBudget(limit)
     return SnippetService(
         generators=generators,
         cache=SnippetCache(settings["MAX_VARIANTS_PER_SONG"], initial),
-        budget=DailyBudget(settings["MAX_LLM_CALLS_PER_DAY"]),
+        budget=budget,
         cache_hit_probability=settings["CACHE_HIT_PROBABILITY"],
         store=store,
+        deadline_seconds=settings["ROUND_DEADLINE_SECONDS"],
+        call_timeout_seconds=max(
+            settings["GEMINI_TIMEOUT_SECONDS"], settings["OPENAI_TIMEOUT_SECONDS"]
+        ),
     )
 
 

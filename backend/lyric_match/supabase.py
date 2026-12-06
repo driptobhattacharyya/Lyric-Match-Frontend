@@ -12,6 +12,8 @@ google-genai and openai SDKs).
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -91,8 +93,8 @@ class SupabaseSnippetStore:
     def __init__(self, client: PostgrestClient):
         self._db = client
 
-    def fetch(self, song: Song, limit: int = SNIPPETS_PER_SONG) -> list[str]:
-        """Stored snippets for ``song``; [] on any error."""
+    def fetch(self, song: Song, limit: int = SNIPPETS_PER_SONG) -> list[str] | None:
+        """Stored snippets for ``song``; None if the lookup failed."""
         try:
             rows = self._db.request(
                 "GET",
@@ -106,11 +108,42 @@ class SupabaseSnippetStore:
             )
         except DatabaseError as exc:
             log.warning("snippet_store_fetch_failed song_id=%s error=%s", song.id, exc)
-            return []
+            return None
         if not isinstance(rows, list):
-            return []
+            return None
         texts = [clean_snippet(r.get("lyrics")) for r in rows if isinstance(r, dict)]
         return [t for t in texts if t]
+
+    def fetch_many(self, songs: list[Song] | tuple[Song, ...]) -> dict[str, list[str]] | None:
+        """Stored snippets for several songs in ONE request; None if it failed."""
+        if not songs:
+            return {}
+        keys = list(dict.fromkeys(s.cache_key for s in songs))
+        try:
+            rows = self._db.request(
+                "GET",
+                "snippets",
+                params={
+                    "select": "song_key,lyrics",
+                    "song_key": f"in.({','.join(_quote(k) for k in keys)})",
+                    "order": "created_at.desc",
+                    "limit": str(SNIPPETS_PER_SONG * len(keys)),
+                },
+            )
+        except DatabaseError as exc:
+            log.warning("snippet_store_fetch_failed songs=%d error=%s", len(keys), exc)
+            return None
+        if not isinstance(rows, list):
+            return None
+        result: dict[str, list[str]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            text = clean_snippet(row.get("lyrics"))
+            variants = result.setdefault(str(row.get("song_key")), [])
+            if text and len(variants) < SNIPPETS_PER_SONG:
+                variants.append(text)
+        return result
 
     def save(self, song: Song, text: str, provider: str) -> bool:
         try:
@@ -133,6 +166,61 @@ class SupabaseSnippetStore:
             log.warning("snippet_store_save_failed song_id=%s error=%s", song.id, exc)
             return False
         return True
+
+
+def _quote(value: str) -> str:
+    """A PostgREST ``in.(...)`` list item: double-quoted, with \\ and " escaped
+    (titles contain commas, brackets and quotes)."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+class PersistentBudget:
+    """Daily LLM call cap shared by every process, via the atomic
+    ``consume_llm_call`` SQL function (an insert ... on conflict do update ...
+    where used < limit). Fails closed: if Supabase is unreachable no LLM call is
+    made (cached snippets are still served)."""
+
+    DOWN_SECONDS = 30.0
+
+    def __init__(self, client: PostgrestClient, limit: int | None, clock=None):
+        self._db = client
+        self.limit = limit
+        self._clock = clock or time.time
+        self._exhausted_day: str | None = None
+        self._down_until = 0.0
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _today() -> str:
+        return datetime.now(UTC).date().isoformat()
+
+    def remaining(self) -> int | None:
+        if self.limit is None:
+            return None
+        with self._lock:
+            if self._exhausted_day == self._today() or self._down_until > self._clock():
+                return 0
+        return max(0, self.limit)  # unknown exactly; "not known to be spent"
+
+    def try_consume(self) -> bool:
+        if self.limit is None:
+            return True
+        if self.limit <= 0 or self.remaining() == 0:
+            return False
+        try:
+            allowed = self._db.request(
+                "POST", "rpc/consume_llm_call", json={"p_limit": int(self.limit)}
+            )
+        except DatabaseError as exc:
+            log.warning("llm_budget_unavailable error=%s", exc)
+            with self._lock:
+                self._down_until = self._clock() + self.DOWN_SECONDS
+            return False
+        if allowed is True:
+            return True
+        with self._lock:
+            self._exhausted_day = self._today()
+        return False
 
 
 def _parse_time(value: Any) -> datetime:
