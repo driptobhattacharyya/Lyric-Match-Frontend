@@ -18,6 +18,6 @@ Rules for every entry:
 - `year` is the release year (an approximate year is fine for traditional ghazals and qawwalis).
 - `language` is `en` or `hi`. `genre` is the pack's genre slug.
 - At most 5 songs per artist in English packs, 20 per singer in Hindi film packs (`hi-bollywood-*`), 8 in `hi-indie`.
-- No duplicate `(title, artist)` pairs, and songs spread across the pack's whole period.
+- No duplicate songs within or across packs. A duplicate is the same title (ignoring case, accents, punctuation and bracketed parts; romanised Hindi spelling variants count as the same) by the same primary artist (the part before " & ", " feat.", ...). The first pack in `index.json` keeps it. Songs spread across the pack's whole period.
 - Prefer songs whose lyrics are famous enough that a fan would recognise two to four lines.
 - No lyrics in these files.

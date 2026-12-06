@@ -207,3 +207,29 @@ def test_real_catalogue_distractors_never_pass_for_the_answer():
         for option in options:
             assert not is_correct(option, song.title, song.language), (option, song.title)
             assert not is_correct(song.title, option, song.language), (option, song.title)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "language"),
+    [
+        (("Uptown Funk", "Mark Ronson & Bruno Mars"), ("Uptown Funk", "Mark Ronson"), "en"),
+        (("Single Ladies (Put a Ring on It)", "Beyoncé"), ("Single Ladies", "Beyonce"), "en"),
+        (
+            ("Na Kajre Ki Dhar", "Pankaj Udhas & Sadhana Sargam"),
+            ("Na Kajre Ki Dhaar", "Pankaj Udhas"),
+            "hi",
+        ),
+        (("Shape of You", "Ed Sheeran feat. X"), ("shape of you!", "ED SHEERAN"), "en"),
+    ],
+)
+def test_song_key_catches_near_duplicates(a, b, language):
+    from lyric_match.catalog_rules import song_key
+
+    assert song_key(*a, language) == song_key(*b, language)
+
+
+def test_song_key_keeps_different_songs_apart():
+    from lyric_match.catalog_rules import song_key
+
+    assert song_key("Believe", "Cher") != song_key("Believer", "Imagine Dragons")
+    assert song_key("Hello", "Adele") != song_key("Hello", "Lionel Richie")

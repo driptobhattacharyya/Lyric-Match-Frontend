@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .latin import is_latin_text
+from .matching import fold_romanised, normalize
 
 LANGUAGES = ("en", "hi")
 PACK_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -28,9 +29,20 @@ _TITLE_SUFFIX = re.compile(
 )
 
 
-def song_key(title: str, artist: str) -> tuple[str, str]:
-    """Identity used for duplicate detection across packs."""
-    return (" ".join(title.casefold().split()), " ".join(artist.casefold().split()))
+_FEATURING = re.compile(r"\s+(?:&|and|x|with|feat\.?|ft\.?)\s+|,", re.IGNORECASE)
+
+
+def song_key(title: str, artist: str, language: str = "en") -> tuple[str, str]:
+    """Identity used for duplicate detection across packs: the normalised title
+    without bracketed parts (romanised Hindi spelling variants folded) and the
+    accent-free primary artist, so "Uptown Funk" by "Mark Ronson & Bruno Mars"
+    and by "Mark Ronson", or "Single Ladies (Put a Ring on It)" and "Single
+    Ladies", are one song (audit-backend L2)."""
+    norm_title = normalize(title) or " ".join(title.casefold().split())
+    if language == "hi":
+        norm_title = fold_romanised(norm_title)
+    primary = _FEATURING.split(artist)[0]
+    return norm_title, normalize(primary) or " ".join(artist.casefold().split())
 
 
 def _text(value: Any) -> str | None:

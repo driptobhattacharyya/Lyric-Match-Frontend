@@ -110,7 +110,7 @@ def read_catalog(directory: Path | str) -> tuple[list[Language], list[PackReport
             if entry is None:
                 report.invalid.append(reason or "invalid entry")
                 continue
-            key = song_key(entry["title"], entry["artist"])
+            key = song_key(entry["title"], entry["artist"], pack.language)
             if key in seen:
                 report.duplicates.append(
                     f"{entry['title']!r} by {entry['artist']!r} (already in {seen[key]})"
