@@ -101,7 +101,8 @@ const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 function letterMask(title, seed, level) {
   const chars = [...title]
   const positions = chars.flatMap((ch, i) => (isAlnum(ch) ? [i] : []))
-  const firsts = positions.filter((i) => i === 0 || !isAlnum(chars[i - 1]))
+  // A word start: not after a letter, nor after an apostrophe inside a word ("Don't").
+  const firsts = positions.filter((i) => i === 0 || !(isAlnum(chars[i - 1]) || (/['’]/.test(chars[i - 1]) && i >= 2 && isAlnum(chars[i - 2]))))
   const rest = positions.filter((i) => !firsts.includes(i))
   const rnd = seeded([...seed].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 100000, 7))
   for (let i = rest.length - 1; i > 0; i--) {
@@ -109,9 +110,13 @@ function letterMask(title, seed, level) {
     ;[rest[i], rest[j]] = [rest[j], rest[i]]
   }
   const order = [...firsts, ...rest]
-  let count = firsts.length
-  const fraction = { 2: 0.4, 3: 0.6 }[level]
-  if (fraction) count = Math.max(count, Math.min(Math.round(fraction * positions.length), positions.length - 1))
+  // Never the whole title; each level shows at least one more character while one is hidden.
+  const most = Math.max(0, positions.length - 1)
+  let count = Math.min(firsts.length, most)
+  for (const lvl of [2, 3]) {
+    if (lvl > level) break
+    count = Math.min(most, Math.max(count + 1, Math.round({ 2: 0.4, 3: 0.6 }[lvl] * positions.length)))
+  }
   return mask(title, new Set(order.slice(0, count)))
 }
 
