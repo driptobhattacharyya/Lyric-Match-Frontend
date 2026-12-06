@@ -4,11 +4,17 @@ import type { ApiMode, HintUsage } from './types'
  * Every tunable number of the client lives here so the UI and tests agree.
  *
  * Base points are computed by the server (docs/api.md, "Scoring") and arrive
- * with each check/reveal. The client only applies the streak multiplier, the
- * same way the server recomputes it from the receipts.
+ * with each check. The client only applies the streak multiplier for the
+ * running total, with the same integer formula the server uses.
  */
 export const RULES = {
+  /** Fallbacks until POST /api/games answers; the server's values win. */
   hearts: 3,
+  maxAttempts: { type: 3, choice: 1 } satisfies Record<ApiMode, number>,
+  /** Display-only mirror of the server's scoring (docs/api.md, "Scoring"). */
+  basePoints: 100,
+  maxSpeedBonus: 50,
+  minPoints: 10,
   /** Fallbacks used until /api/meta has loaded. */
   defaultRounds: 8,
   defaultRoundSeconds: { type: 45, choice: 20 } satisfies Record<ApiMode, number>,
@@ -48,6 +54,18 @@ export function hintPenalty(hints: HintUsage): number {
 /** Extra penalty of asking for the next letters level (levels are cumulative by highest level). */
 export function nextLetterCost(): number {
   return RULES.letterHintCost
+}
+
+/**
+ * Splits a correct round's server base points back into its parts, for display:
+ * `base = max(10, 100 + speed - penalty)`. When the 10-point floor applied the
+ * speed bonus cannot be recovered, so it is reported as null.
+ */
+export function pointsBreakdown(basePoints: number, hints: HintUsage): { speed: number | null; penalty: number } {
+  const penalty = hintPenalty(hints)
+  if (basePoints <= RULES.minPoints) return { speed: null, penalty }
+  const speed = basePoints - RULES.basePoints + penalty
+  return { speed: speed >= 0 && speed <= RULES.maxSpeedBonus ? speed : null, penalty }
 }
 
 export interface ScoredRound {

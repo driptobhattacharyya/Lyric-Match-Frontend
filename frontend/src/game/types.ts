@@ -35,8 +35,20 @@ export interface Meta {
   roundSeconds: Record<ApiMode, number>
 }
 
+/** POST /api/games: mode, packs and exclude are fixed for the whole game. */
+export interface GameInfo {
+  gameToken: string
+  mode: ApiMode
+  roundsPerGame: number
+  hearts: number
+  /** 1 in choice mode, 3 in type mode. */
+  maxAttempts: number
+}
+
 export interface RoundPayload {
   roundToken: string
+  /** 0-based position of this round in its game (server-issued, strictly in order). */
+  index: number
   lyrics: string
   mode: ApiMode
   language: string
@@ -45,31 +57,40 @@ export interface RoundPayload {
   titleMask: string
   options: string[] | null
   timeLimitSeconds: number
+  attemptsLeft: number
+  heartsLeft: number
 }
 
 export type HintKind = 'letters' | 'artist'
 
-export type HintResponse =
-  | { kind: 'letters'; titleMask: string; roundToken: string }
-  | { kind: 'artist'; artist: string; roundToken: string }
+export type HintResponse = { kind: 'letters'; titleMask: string } | { kind: 'artist'; artist: string }
 
+/** POST /api/rounds/check. Hearts, game over and points are authoritative. */
 export interface CheckResponse {
   correct: boolean
-  answer: Answer | null
-  /** Server-computed base points (0 when wrong). */
+  /** The round is over (right answer, attempts used up, or the check arrived too late). */
+  closed: boolean
+  attemptsLeft: number
+  heartsLeft: number
+  gameOver: boolean
+  /** Server-computed base points (0 on a miss). */
   points: number
-  receipt: string | null
+  /** Filled in once the round is closed. */
+  answer: Answer | null
 }
 
 export interface RevealResponse {
-  answer: Answer
+  heartsLeft: number
+  gameOver: boolean
   points: number
-  receipt: string
+  answer: Answer
 }
 
 export interface ScoreSubmission {
   id: string
   score: number
+  correct: number
+  rounds: number
   rank: number
 }
 
@@ -91,6 +112,8 @@ export type ErrorCode =
   | 'llm_unavailable'
   | 'leaderboard_unavailable'
   | 'duplicate_game'
+  | 'game_over'
+  | 'round_closed'
   | 'not_found'
   | 'internal_error'
   | 'network'
@@ -101,8 +124,12 @@ export interface ApiFailure {
   message: string
 }
 
-/** How a finished round ended. */
-export type RoundOutcome = 'correct' | 'wrong' | 'timeout' | 'skipped'
+/**
+ * How a finished round ended. `wrong`: attempts used up. `timeout`: the clock ran
+ * out (or the server got the guess too late). `expired`: the round token was
+ * lost and the server counts the round as a miss; there is no answer to show.
+ */
+export type RoundOutcome = 'correct' | 'wrong' | 'timeout' | 'skipped' | 'expired'
 
 export interface HintUsage {
   lettersLevel: 0 | 1 | 2 | 3
@@ -112,7 +139,8 @@ export interface HintUsage {
 export interface RoundResult {
   index: number
   outcome: RoundOutcome
-  answer: Answer
+  /** Null only for an `expired` round. */
+  answer: Answer | null
   language: string
   packId: string
   /** Milliseconds the (client) clock ran before the round ended. */
@@ -125,8 +153,10 @@ export interface RoundResult {
   basePoints: number
   /** Streak multiplier applied to this round (1 on a miss). */
   multiplier: number
-  /** Points after the multiplier: what the server will recompute. */
+  /** Points after the multiplier: what the server computes for the game. */
   points: number
-  /** Signed proof of the round, for the leaderboard. */
-  receipt: string
+  /** Hearts left after this round (server value). */
+  heartsLeft: number
+  /** This round cost a heart (server hearts went down). */
+  heartLost: boolean
 }
