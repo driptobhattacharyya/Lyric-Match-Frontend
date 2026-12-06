@@ -1,14 +1,13 @@
-"""Leaderboard: name rules, receipt checks, game scoring, and the stores.
+"""Leaderboard: name rules and the stores.
 
 ``MemoryLeaderboard`` is used in tests and with FAKE_DB=1; production uses
 ``supabase.SupabaseLeaderboard``. Both raise ``DuplicateGame`` when the same
-set of rounds is submitted twice and ``LeaderboardUnavailable`` on storage
-errors.
+game is submitted twice (its fingerprint is unique) and
+``LeaderboardUnavailable`` on storage errors.
 """
 
 from __future__ import annotations
 
-import hashlib
 import re
 import threading
 import uuid
@@ -20,18 +19,40 @@ NAME_MAX = 20
 _NAME = re.compile(r"^[A-Za-z0-9 _.\-]+$")
 PERIODS = {"all": None, "week": timedelta(days=7), "day": timedelta(days=1)}
 
-# Small built-in blocklist (English and romanised Hindi). Matched against the
-# name with spaces/punctuation removed and common look-alike digits mapped.
+# Small built-in blocklist (English and romanised Hindi). A name is folded
+# first: look-alike digits mapped to letters, v->u and ph->f, then checked with
+# spaces/punctuation removed and with repeated letters collapsed, so "f.u.c.k",
+# "fvck", "phuck", "fuuuck" and "a s s" are all caught.
 _BLOCKED_SUBSTRINGS = (
-    "fuck", "shit", "nigg", "faggot", "bitch", "whore", "slut", "rapist", "hitler",
+    "fuck", "fuk", "shit", "nigg", "faggot", "bitch", "whore", "slut", "rapist", "hitler",
     "asshole", "dickhead", "motherf", "chutiya", "chutia", "madarchod", "bhenchod",
     "behenchod", "benchod", "bhosd", "gandu", "lavde", "lawda",
 )  # fmt: skip
 _BLOCKED_WORDS = {
     "ass", "cum", "tit", "tits", "dick", "cock", "porn", "sex", "fag", "cunt", "nazi",
-    "wank", "twat", "pedo", "randi", "gaand", "lauda", "kutta", "kamina", "harami",
+    "wank", "twat", "pedo", "randi", "gaand", "lauda", "kutta", "kamina", "harami", "nazis",
+    "fags", "cunts",
 }  # fmt: skip
-_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b"})
+# Names that could pass for the game itself or its staff.
+_RESERVED = ("admin", "administrator", "moderator", "mod", "staff", "system", "official")
+_RESERVED_PREFIXES = ("admin", "moderator", "lyricmatch", "official")
+_LEET = str.maketrans(
+    {"0": "o", "1": "i", "2": "z", "3": "e", "4": "a", "5": "s", "6": "g", "7": "t", "8": "b",
+     "9": "g"}
+)  # fmt: skip
+
+
+def _stretchy(word: str) -> str:
+    """Regex for ``word`` with any letter repeated ("fuck" -> "f+u+c+k+"; a
+    doubled letter stays at least doubled: "ass" -> "a+s{2,}")."""
+    return "".join(
+        re.escape(m.group(1)) + ("+" if len(m.group(0)) == 1 else f"{{{len(m.group(0))},}}")
+        for m in re.finditer(r"(.)\1*", word)
+    )
+
+
+_BLOCKED_SUBSTRING_RE = re.compile("|".join(_stretchy(w) for w in _BLOCKED_SUBSTRINGS))
+_BLOCKED_WORD_RE = re.compile("|".join(_stretchy(w) for w in sorted(_BLOCKED_WORDS)))
 
 
 class DuplicateGame(Exception):
@@ -52,19 +73,22 @@ def clean_name(raw: object) -> str | None:
     return name
 
 
+def _fold(text: str) -> str:
+    return text.casefold().translate(_LEET).replace("ph", "f").replace("v", "u")
+
+
 def is_blocked_name(name: str) -> bool:
-    lowered = name.casefold().translate(_LEET)
-    squashed = re.sub(r"[^a-z]", "", lowered)
-    if any(word in squashed for word in _BLOCKED_SUBSTRINGS):
+    """Offensive or reserved, also after undoing letter swaps, spacing and repeats."""
+    plain = name.casefold().translate(_LEET)
+    folded = _fold(name)
+    words = {w for text in (plain, folded) for w in re.split(r"[^a-z]+", text) if w}
+    # Spaced-out letters ("a s s", "n a z i") squash into one word.
+    squashed = {re.sub(r"[^a-z]", "", text) for text in (plain, folded)}
+    if any(_BLOCKED_SUBSTRING_RE.search(s) for s in squashed):
         return True
-    words = re.split(r"[^a-z]+", lowered)
-    return any(w in _BLOCKED_WORDS for w in words)
-
-
-def game_fingerprint(mode: str, round_ids: list[str]) -> str:
-    """Same rounds (in any order) give the same fingerprint."""
-    joined = "|".join([mode, *sorted(round_ids)])
-    return hashlib.sha256(joined.encode()).hexdigest()
+    if any(_BLOCKED_WORD_RE.fullmatch(w) for w in words | squashed):
+        return True
+    return any(s in _RESERVED or s.startswith(_RESERVED_PREFIXES) for s in squashed)
 
 
 @dataclass(frozen=True)

@@ -1,38 +1,37 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import assert_error, new_round, reveal
+from conftest import (
+    Clock,
+    assert_error,
+    check,
+    new_game,
+    next_round,
+    play_game,
+    song_of,
+)
 
+from lyric_match.games import fingerprint
 from lyric_match.leaderboard import (
     MemoryLeaderboard,
     ScoreEntry,
     ScoreRow,
     clean_name,
-    game_fingerprint,
     is_blocked_name,
     ranked,
 )
 from lyric_match.scoring import game_score
-from lyric_match.tokens import ReceiptClaims
 
 
-def play(client, state, results, mode="type"):
-    """Play rounds (True = correct, False = revealed) and return (receipts, points)."""
-    receipts, points = [], []
-    for correct in results:
-        token = new_round(client, mode=mode)["roundToken"]
-        if correct:
-            title = state.tokens.decode(token).title
-            body = client.post("/api/rounds/check", json={"roundToken": token, "guess": title}).json
-        else:
-            body = reveal(client, token)
-        receipts.append(body["receipt"])
-        points.append(body["points"])
-    return receipts, points
+def finished_game(client, state, results, **body):
+    """A game played to its end: ``results`` must end it (8 rounds or 3 misses)."""
+    token, outcomes = play_game(client, state, results, **body)
+    assert outcomes[-1]["gameOver"] is True
+    return token, outcomes
 
 
-def submit(client, receipts, name="Tester"):
-    return client.post("/api/scores", json={"name": name, "receipts": receipts})
+def submit(client, game_token, name="Tester"):
+    return client.post("/api/scores", json={"name": name, "gameToken": game_token})
 
 
 # --- names ----------------------------------------------------------------------
@@ -68,6 +67,25 @@ def test_clean_name(raw, expected):
         ("sh1t head", True),
         ("big ass", True),
         ("chutiya", True),
+        # Spacing, letter swaps and repeats (security audit L2).
+        ("fvck", True),
+        ("phuck", True),
+        ("a s s", True),
+        ("Fuk U", True),
+        ("c u n t", True),
+        ("fuuuck", True),
+        ("assss", True),
+        ("n1gga", True),
+        ("H1tl3r", True),
+        ("Admin", True),
+        ("a d m i n", True),
+        ("Moderator", True),
+        ("Sonu Nigam", False),
+        ("As Good", False),
+        ("Glass", False),
+        ("Swanky", False),
+        ("Vikram", False),
+        ("Mod Squad", False),
         ("Dripto", False),
         ("Classic Fan", False),
         ("Nazia", False),
@@ -82,94 +100,136 @@ def test_profanity(name, blocked):
 
 # --- submission -----------------------------------------------------------------
 
+EIGHT = [True, True, False, True, True, True, True, True]
+
 
 def test_submit_scores_with_streak(client, state):
-    receipts, points = play(client, state, [True, True, False, True])
-    response = submit(client, receipts)
+    token, outcomes = finished_game(client, state, EIGHT)
+    response = submit(client, token)
     assert response.status_code == 200, response.json
-    expected = game_score(zip([True, True, False, True], points, strict=True))
+    expected = game_score((o.get("correct", False), o["points"]) for o in outcomes)
     assert response.json["score"] == expected
+    assert (response.json["correct"], response.json["rounds"]) == (7, 8)
     assert response.json["rank"] == 1
     assert isinstance(response.json["id"], str)
+
+
+def test_game_lost_on_hearts_can_be_submitted(client, state):
+    token, _ = finished_game(client, state, [True, False, False, False])
+    body = submit(client, token).json
+    assert (body["correct"], body["rounds"]) == (1, 4)
+
+
+def test_score_is_computed_on_the_server(client, state):
+    token, outcomes = finished_game(client, state, EIGHT)
+    response = client.post(
+        "/api/scores", json={"name": "Cheat", "gameToken": token, "score": 99999, "rounds": 1}
+    )
+    assert response.json["score"] == game_score(
+        (o.get("correct", False), o["points"]) for o in outcomes
+    )
 
 
 def test_rank_and_ties(client, state):
     board = state.leaderboard
     for i, score in enumerate([500, 300, 300]):
         board.insert(ScoreEntry(f"P{i}", "type", score, 1, 1, f"fp{i}"))
-    receipts, _ = play(client, state, [False])
-    assert submit(client, receipts).json["rank"] == 4
+    token, _ = finished_game(client, state, [False, False, False])
+    assert submit(client, token).json["rank"] == 4
     entries = client.get("/api/leaderboard").json["entries"]
     assert [(e["rank"], e["score"]) for e in entries] == [(1, 500), (2, 300), (2, 300), (4, 0)]
     assert set(entries[0]) == {"rank", "name", "score", "correct", "rounds", "createdAt"}
 
 
-def test_duplicate_game_any_order(client, state):
-    receipts, _ = play(client, state, [True, False])
-    assert submit(client, receipts).status_code == 200
-    assert_error(submit(client, list(reversed(receipts))), 409, "duplicate_game")
+def test_duplicate_game(client, state):
+    token, _ = finished_game(client, state, [False, False, False])
+    assert submit(client, token).status_code == 200
+    assert_error(submit(client, token, name="Someone Else"), 409, "duplicate_game")
 
 
-def test_rejects_mixed_modes(client, state):
-    a, _ = play(client, state, [True], mode="type")
-    b, _ = play(client, state, [True], mode="choice")
-    assert_error(submit(client, a + b), 400, "bad_request")
+def test_game_must_be_over(client, state):
+    game = new_game(client)["gameToken"]
+    assert_error(submit(client, game), 400, "bad_request")
+    rnd = next_round(client, game)
+    check(client, rnd["roundToken"], song_of(state, rnd["roundToken"]).title)
+    assert_error(submit(client, game), 400, "bad_request")
+    # Still playable afterwards: the failed submission did not end it.
+    assert next_round(client, game)["index"] == 1
 
 
-def test_rejects_repeated_round(client, state):
-    receipts, _ = play(client, state, [True])
-    assert_error(submit(client, receipts * 2), 400, "bad_request")
-
-
-def test_rejects_too_many_or_none(client, state):
-    receipts, _ = play(client, state, [False] * 9)
-    assert_error(submit(client, receipts), 400, "bad_request")
-    assert_error(submit(client, []), 400, "bad_request")
+def test_rejects_missing_and_invalid_game_tokens(client, state, make_app):
     assert_error(client.post("/api/scores", json={"name": "x"}), 400, "bad_request")
-    assert submit(client, receipts[:8]).status_code == 200
-
-
-@pytest.mark.parametrize("name", ["", "a" * 21, "bad<name>", "fuckface", None])
-def test_rejects_bad_names(client, state, name):
-    receipts, _ = play(client, state, [True])
-    assert_error(submit(client, receipts, name=name), 400, "bad_request")
-
-
-def test_rejects_forged_and_foreign_receipts(client, state, make_app):
-    token = new_round(client)["roundToken"]
-    assert_error(submit(client, [token]), 400, "invalid_token")
-    assert_error(submit(client, ["garbage"]), 400, "invalid_token")
-    other = make_app(SECRET_KEY="other", FAKE_DB=True)
-    foreign, _ = play(other.test_client(), other.extensions["lyric_match"], [True])
+    assert_error(submit(client, "garbage"), 400, "invalid_token")
+    rnd = next_round(client, new_game(client)["gameToken"])
+    assert_error(submit(client, rnd["roundToken"]), 400, "invalid_token")
+    other = make_app(FAKE_DB=True)
+    foreign, _ = finished_game(
+        other.test_client(), other.extensions["lyric_match"], [False, False, False]
+    )
     assert_error(submit(client, foreign), 400, "invalid_token")
 
 
-def test_rejects_receipts_older_than_an_hour(client, state):
-    import time
+@pytest.mark.parametrize("name", ["", "a" * 21, "bad<name>", "fuckface", "f u c k", None])
+def test_rejects_bad_names(client, state, name):
+    token, _ = finished_game(client, state, [False, False, False])
+    assert_error(submit(client, token, name=name), 400, "bad_request")
+    assert submit(client, token).status_code == 200  # a bad name does not use up the game
 
-    old = time.time() - 3700
-    receipt = state.receipts.encode(ReceiptClaims("old-round", "type", True, 150, old), now=old)
-    assert_error(submit(client, [receipt]), 400, "invalid_token")
-    fresh = state.receipts.encode(ReceiptClaims("new-round", "type", True, 150, time.time()))
-    assert submit(client, [fresh]).json["score"] == 150
+
+def test_rejects_games_older_than_an_hour(make_app):
+    clock = Clock()
+    app = make_app(FAKE_DB=True, CLOCK=clock)
+    client = app.test_client()
+    token, _ = finished_game(client, app.extensions["lyric_match"], [False, False, False])
+    clock.advance(3601)
+    assert_error(submit(client, token), 400, "invalid_token")
+
+
+def test_fingerprint_is_per_game(client, state):
+    token, _ = finished_game(client, state, [False, False, False])
+    submit(client, token)
+    game_id = token.split(".")[0]
+    assert state.leaderboard._fingerprints == {fingerprint(game_id)}
+    assert fingerprint("a" * 24) != fingerprint("b" * 24)
+
+
+def test_leaderboard_failure_lets_the_player_retry(client, state, monkeypatch):
+    from lyric_match.leaderboard import LeaderboardUnavailable
+
+    token, _ = finished_game(client, state, [False, False, False])
+
+    def down(*_args):
+        raise LeaderboardUnavailable
+
+    monkeypatch.setattr(state.leaderboard, "insert", down)
+    assert_error(submit(client, token), 503, "leaderboard_unavailable")
+    monkeypatch.undo()
+    assert submit(client, token).status_code == 200
 
 
 def test_scores_503_without_database(make_app):
     client = make_app().test_client()
     assert_error(
-        client.post("/api/scores", json={"name": "x", "receipts": ["r"]}),
+        client.post("/api/scores", json={"name": "x", "gameToken": "a.b"}),
         503,
         "leaderboard_unavailable",
     )
     assert_error(client.get("/api/leaderboard"), 503, "leaderboard_unavailable")
 
 
+def test_game_playable_without_database(make_app):
+    app = make_app()
+    client = app.test_client()
+    token, outcomes = play_game(client, app.extensions["lyric_match"], [True, False])
+    assert outcomes[0]["correct"] is True and outcomes[1]["heartsLeft"] == 2
+
+
 def test_scores_rate_limited(make_app):
     app = make_app(FAKE_DB=True, RATELIMIT_ENABLED=True)
     client = app.test_client()
     for _ in range(6):
-        assert client.post("/api/scores", json={"name": "x", "receipts": []}).status_code == 400
-    response = client.post("/api/scores", json={"name": "x", "receipts": []})
+        assert client.post("/api/scores", json={"name": "x"}).status_code == 400
+    response = client.post("/api/scores", json={"name": "x"})
     assert_error(response, 429, "rate_limited")
 
 
@@ -178,7 +238,21 @@ def test_scores_rate_limited(make_app):
 
 @pytest.mark.parametrize(
     "query",
-    ["mode=hard", "period=year", "limit=0", "limit=51", "limit=abc", "limit=-1", "limit=2.5"],
+    [
+        "mode=hard",
+        "period=year",
+        "limit=0",
+        "limit=51",
+        "limit=abc",
+        "limit=-1",
+        "limit=2.5",
+        "limit=%C2%B2",  # superscript two: isdigit() but not int()
+        "limit=%D9%A3",  # Arabic-Indic three
+        "limit=%EF%BC%95",  # fullwidth five
+        "limit=+5",
+        "limit=005",
+        "limit=",
+    ],
 )
 def test_leaderboard_bad_params(client, query):
     assert_error(client.get(f"/api/leaderboard?{query}"), 400, "bad_request")
@@ -210,8 +284,3 @@ def test_ranked_helper():
     now = datetime.now(UTC)
     rows = [ScoreRow("a", s, 0, 1, now) for s in (10, 10, 5, 1, 1)]
     assert [r for r, _ in ranked(rows)] == [1, 1, 3, 4, 4]
-
-
-def test_fingerprint():
-    assert game_fingerprint("type", ["b", "a"]) == game_fingerprint("type", ["a", "b"])
-    assert game_fingerprint("type", ["a"]) != game_fingerprint("choice", ["a"])

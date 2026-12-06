@@ -43,3 +43,31 @@ def test_deterministic_per_token_and_fractions():
     l3 = revealed(letters_hint(title, "t1", 3)) - {i for i, c in enumerate(title) if c == " "}
     assert len(l2) == round(0.4 * letters)
     assert len(l3) == round(0.6 * letters)
+
+
+@pytest.mark.parametrize("title", ["T.N.T.", "Y.M.C.A.", "D-I-V-O-R-C-E", "Roar", "Try", "7 Rings"])
+def test_every_level_adds_a_letter_but_never_all(title):
+    """audit-backend M6: level 1 never shows the whole title, and each level
+    shows at least one more character while one is still hidden."""
+    letters = sum(ch.isalnum() for ch in title)
+    counts = [len(revealed(letters_hint(title, "seed", level))) for level in (1, 2, 3)]
+    counts = [c - (len(title) - letters) for c in counts]  # punctuation is always shown
+    assert counts[-1] < letters
+    for before, after in zip(counts, counts[1:], strict=False):
+        assert after == letters - 1 or after > before
+
+
+def test_curly_apostrophe_is_inside_a_word():
+    assert letters_hint("Don’t Stop", "tok", 1) == "D__’_ S___"
+
+
+def test_real_catalogue_hint_levels():
+    from lyric_match.config import DEFAULT_CATALOG_DIR
+
+    _, reports = read_catalog(DEFAULT_CATALOG_DIR)
+    for title in {e["title"] for r in reports for e in r.entries}:
+        letters = {i for i, ch in enumerate(title) if ch.isalnum()}
+        shown = [revealed(letters_hint(title, "seed", level)) & letters for level in (1, 2, 3)]
+        assert len(shown[2]) < len(letters), title
+        for before, after in zip(shown, shown[1:], strict=False):
+            assert before < after or len(after) == len(letters) - 1, title

@@ -1,4 +1,5 @@
-"""Minimal Supabase (PostgREST) access over HTTP: snippet store and leaderboard.
+"""Minimal Supabase (PostgREST) access over HTTP: snippet store, LLM budget,
+leaderboard and (optionally) game state.
 
 Server-side only: it uses the service-role key, which bypasses RLS (both tables
 have RLS enabled with no policies, so nothing else can touch them). The key is
@@ -19,6 +20,7 @@ from typing import Any
 
 import httpx2
 
+from .games import GameNotFound, GameState, StoreUnavailable
 from .leaderboard import DuplicateGame, LeaderboardUnavailable, ScoreEntry, ScoreRow
 from .llm import clean_snippet
 from .songs import Song
@@ -297,3 +299,84 @@ class SupabaseLeaderboard:
         except (DatabaseError, TypeError, KeyError, ValueError) as exc:
             log.warning("leaderboard_read_failed error=%s", exc)
             raise LeaderboardUnavailable from None
+
+
+class SupabaseGameStore:
+    """Game state in table ``game_states`` (id, state jsonb, version, created_at),
+    with optimistic versioning: a save only lands if the row is still at the
+    version that was read. Rows older than twice the game lifetime are deleted
+    now and then."""
+
+    CLEANUP_EVERY_SECONDS = 600.0
+
+    def __init__(self, client: PostgrestClient, max_age_seconds: float, clock=None):
+        self._db = client
+        self._max_age = max_age_seconds
+        self._clock = clock or time.time
+        self._next_cleanup = 0.0
+        self._lock = threading.Lock()
+
+    def _maybe_cleanup(self) -> None:
+        now = self._clock()
+        with self._lock:
+            if now < self._next_cleanup:
+                return
+            self._next_cleanup = now + self.CLEANUP_EVERY_SECONDS
+        cutoff = datetime.fromtimestamp(now - 2 * self._max_age, UTC).isoformat()
+        try:
+            self._db.request(
+                "DELETE",
+                "game_states",
+                params={"created_at": f"lt.{cutoff}"},
+                prefer="return=minimal",
+            )
+        except DatabaseError as exc:
+            log.warning("game_cleanup_failed error=%s", exc)
+
+    def create(self, game: GameState) -> None:
+        try:
+            self._db.request(
+                "POST",
+                "game_states",
+                json={"id": game.id, "state": game.to_dict()},
+                prefer="return=minimal",
+            )
+        except DatabaseError as exc:
+            log.warning("game_create_failed error=%s", exc)
+            raise StoreUnavailable from None
+        self._maybe_cleanup()
+
+    def load(self, game_id: str) -> tuple[GameState, int] | None:
+        try:
+            rows = self._db.request(
+                "GET",
+                "game_states",
+                params={"select": "state,version", "id": f"eq.{game_id}", "limit": "1"},
+            )
+        except DatabaseError as exc:
+            log.warning("game_load_failed error=%s", exc)
+            raise StoreUnavailable from None
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+            return None
+        try:
+            game = GameState.from_dict(rows[0]["state"])
+            version = int(rows[0]["version"])
+        except (GameNotFound, KeyError, TypeError, ValueError):
+            return None
+        if game.id != game_id or self._clock() - game.created_at > self._max_age:
+            return None
+        return game, version
+
+    def save(self, game: GameState, version: int) -> bool:
+        try:
+            rows = self._db.request(
+                "PATCH",
+                "game_states",
+                params={"id": f"eq.{game.id}", "version": f"eq.{version}", "select": "version"},
+                json={"state": game.to_dict(), "version": version + 1},
+                prefer="return=representation",
+            )
+        except DatabaseError as exc:
+            log.warning("game_save_failed error=%s", exc)
+            raise StoreUnavailable from None
+        return isinstance(rows, list) and len(rows) == 1

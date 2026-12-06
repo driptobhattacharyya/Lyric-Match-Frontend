@@ -188,3 +188,22 @@ def test_read_catalog_survives_garbage_pack(tmp_path):
     assert by_id["en-alpha"].status == "unreadable"
     assert by_id["hi-one"].status == "ok" and len(by_id["hi-one"].invalid) == 3
     assert all(not r.entries for r in reports)
+
+
+def test_real_catalogue_distractors_never_pass_for_the_answer():
+    """audit-backend H2: no offered wrong option is graded correct (or the
+    answer for it), over every song of the real catalogue."""
+    import random
+
+    from lyric_match.config import DEFAULT_CATALOG_DIR
+    from lyric_match.matching import is_correct
+    from lyric_match.songs import Catalogue
+
+    catalogue = Catalogue(b"k" * 32, DEFAULT_CATALOG_DIR)
+    rng = random.Random(7)
+    for song in catalogue.songs:
+        options = catalogue.distractor_titles(song, 3, rng)
+        assert len(options) == 3
+        for option in options:
+            assert not is_correct(option, song.title, song.language), (option, song.title)
+            assert not is_correct(song.title, option, song.language), (option, song.title)

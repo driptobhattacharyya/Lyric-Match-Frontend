@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import StubGenerator, assert_error, new_round
+from conftest import StubGenerator, assert_error, first_round, new_round
 
 from lyric_match.llm import (
     FakeGenerator,
@@ -75,7 +75,7 @@ def test_both_fail_moves_to_next_song_then_503(make_app):
     gemini = StubGenerator(responses=[None] * 3, name="gemini")
     openai = StubGenerator(responses=[DEVANAGARI] * 3, name="openai")
     _, client = _client(make_app, [gemini, openai])
-    assert_error(client.post("/api/rounds", json={}), 503, "llm_unavailable")
+    assert_error(first_round(client), 503, "llm_unavailable")
     assert len(set(gemini.calls)) == 3 and gemini.calls == openai.calls
 
 
@@ -93,10 +93,12 @@ def test_budget_counts_across_providers(make_app):
     new_round(client)  # gemini fails, openai succeeds: 2 calls
     assert app.extensions["lyric_match"].snippets.budget.remaining() == 1
     # Gemini's third call fails and the budget is gone: OpenAI is not tried.
-    response = client.post("/api/rounds", json={"exclude": [gemini.calls[0]]})
-    assert_error(response, 503, "llm_unavailable")
+    # The excluded but cached song is repeated rather than failing the round
+    # (audit-backend M2).
+    response = first_round(client, exclude=[gemini.calls[0]])
+    assert response.status_code == 200
+    assert response.json["lyrics"].startswith("placeholder line A")
     assert len(gemini.calls) == 2 and len(openai.calls) == 1
-    # The cached song can still be served.
     assert new_round(client)["lyrics"].startswith("placeholder line A")
 
 

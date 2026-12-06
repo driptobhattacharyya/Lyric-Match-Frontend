@@ -161,10 +161,10 @@ Response: `{"id": "…", "score": 874, "correct": 6, "rounds": 8, "rank": 12}`.
 
 ## Server-side game state
 
-Game and round state (rounds issued, attempts, hints, misses, points, submitted) lives in Supabase
-when it is configured and in process memory otherwise. Without Supabase the state is lost when the
-server restarts, which voids games in progress (`invalid_token`); the leaderboard is disabled in that
-case anyway.
+Game and round state (rounds issued, attempts, hints, misses, points, submitted) lives in process
+memory by default (bounded, games expire an hour after they started), or in Supabase with
+`GAME_STORE=supabase`. With the memory store a server restart voids games in progress
+(`invalid_token`). Without Supabase the game is fully playable and only the leaderboard is disabled.
 
 ## GET /api/leaderboard?mode=type&period=all&limit=20
 

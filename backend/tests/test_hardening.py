@@ -1,5 +1,5 @@
 import pytest
-from conftest import StubGenerator, new_round
+from conftest import StubGenerator, first_round, new_round
 
 ORIGIN = "https://lyricmatch.example.com"
 
@@ -44,7 +44,7 @@ def test_rate_limit_returns_envelope(make_app):
     client = app.test_client()
     for _ in range(3):
         new_round(client)
-    response = client.post("/api/rounds", json={})
+    response = first_round(client)
     assert response.status_code == 429
     assert response.json["error"]["code"] == "rate_limited"
     assert "Retry-After" in response.headers
@@ -52,14 +52,59 @@ def test_rate_limit_returns_envelope(make_app):
     assert client.get("/healthz").status_code == 200
 
 
-def test_rate_limit_is_per_client_ip_behind_proxy(make_app):
-    app = make_app(RATELIMIT_ENABLED=True, RATE_LIMIT_ROUNDS="1 per minute")
+def _games(client, headers):
+    return client.post("/api/games", json={}, headers=headers).status_code
+
+
+def test_rate_limit_is_per_client_ip_behind_one_proxy(make_app):
+    """PROXY_HOPS=1 (Render): the proxy appends the real client to
+    X-Forwarded-For, so only the last entry counts and a client cannot pick its
+    own bucket by sending a fake X-Forwarded-For (audit-security M3)."""
+    app = make_app(RATELIMIT_ENABLED=True, RATE_LIMIT_GAMES="1 per minute", PROXY_HOPS=1)
     client = app.test_client()
-    a = {"X-Forwarded-For": "203.0.113.1"}
-    b = {"X-Forwarded-For": "203.0.113.2"}
-    assert client.post("/api/rounds", json={}, headers=a).status_code == 200
-    assert client.post("/api/rounds", json={}, headers=a).status_code == 429
-    assert client.post("/api/rounds", json={}, headers=b).status_code == 200
+    assert _games(client, {"X-Forwarded-For": "203.0.113.1"}) == 200
+    assert _games(client, {"X-Forwarded-For": "203.0.113.1"}) == 429
+    assert _games(client, {"X-Forwarded-For": "203.0.113.2"}) == 200
+    # Spoofed entries in front of the proxy's own entry change nothing.
+    for spoof in ("198.51.100.7", "198.51.100.8, 10.0.0.1", "1.1.1.1, 2.2.2.2"):
+        assert _games(client, {"X-Forwarded-For": f"{spoof}, 203.0.113.1"}) == 429
+
+
+def test_rate_limit_ignores_forwarded_for_without_a_proxy(make_app):
+    """PROXY_HOPS=0 (the default off Render): X-Forwarded-For is never trusted,
+    so rotating it does not escape the limit."""
+    app = make_app(RATELIMIT_ENABLED=True, RATE_LIMIT_GAMES="2 per minute", PROXY_HOPS=0)
+    client = app.test_client()
+    statuses = [_games(client, {"X-Forwarded-For": f"203.0.113.{i}"}) for i in range(5)]
+    assert statuses == [200, 200, 429, 429, 429]
+
+
+def test_rate_limit_with_trusted_client_ip_header(make_app):
+    app = make_app(
+        RATELIMIT_ENABLED=True, RATE_LIMIT_GAMES="1 per minute", CLIENT_IP_HEADER="CF-Connecting-IP"
+    )
+    client = app.test_client()
+    assert _games(client, {"CF-Connecting-IP": "203.0.113.9"}) == 200
+    assert _games(client, {"CF-Connecting-IP": "203.0.113.9", "X-Forwarded-For": "1.2.3.4"}) == 429
+    assert _games(client, {"CF-Connecting-IP": "203.0.113.10"}) == 200
+    # A garbage header falls back to the socket address.
+    assert _games(client, {"CF-Connecting-IP": "not-an-ip"}) == 200
+    assert _games(client, {"CF-Connecting-IP": "also-not"}) == 429
+
+
+def test_ipv6_clients_share_a_bucket_per_64(make_app):
+    app = make_app(
+        RATELIMIT_ENABLED=True, RATE_LIMIT_GAMES="1 per minute", CLIENT_IP_HEADER="X-Real-IP"
+    )
+    client = app.test_client()
+    assert _games(client, {"X-Real-IP": "2001:db8:1:2::1"}) == 200
+    assert _games(client, {"X-Real-IP": "2001:db8:1:2:ffff::9"}) == 429
+    assert _games(client, {"X-Real-IP": "2001:db8:1:3::1"}) == 200
+
+
+def test_games_rate_limited(make_app):
+    client = make_app(RATELIMIT_ENABLED=True, RATE_LIMIT_GAMES="2 per minute").test_client()
+    assert [_games(client, {}) for _ in range(3)] == [200, 200, 429]
 
 
 def test_action_rate_limit_shared(make_app):
@@ -102,7 +147,7 @@ def test_budget_exhaustion_serves_cache_then_503(make_app):
     assert state.snippets.budget.remaining() == 0
 
     empty = make_app(SNIPPET_GENERATOR=StubGenerator(), MAX_LLM_CALLS_PER_DAY=0).test_client()
-    response = empty.post("/api/rounds", json={})
+    response = first_round(empty)
     assert response.status_code == 503
     assert response.json["error"]["code"] == "llm_unavailable"
 
@@ -119,7 +164,7 @@ def test_none_response_falls_back_to_another_song(make_app):
 def test_three_failures_give_503(make_app):
     generator = StubGenerator(responses=[None] * 10)
     client = make_app(SNIPPET_GENERATOR=generator).test_client()
-    response = client.post("/api/rounds", json={})
+    response = first_round(client)
     assert response.status_code == 503
     assert response.json == {
         "error": {
@@ -132,7 +177,7 @@ def test_three_failures_give_503(make_app):
 
 def test_cache_is_preferred_once_populated(make_app):
     generator = StubGenerator()
-    app = make_app(SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=1.0)
+    app = make_app(SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=1.0, ROUNDS_PER_GAME=1)
     client = app.test_client()
     ids = [s.id for s in app.extensions["lyric_match"].catalogue.songs]
     only = [i for i in ids if i != ids[0]]
@@ -161,7 +206,7 @@ def test_disk_cache_loaded_and_used_without_key(make_app, tmp_path):
     answer = client.post("/api/rounds/reveal", json={"roundToken": body["roundToken"]}).json
     assert answer["answer"]["title"] == "Hello Stranger"
     # Cache-only rounds stay inside the selected packs.
-    response = client.post("/api/rounds", json={"packs": ["hi-one"]})
+    response = first_round(client, packs=["hi-one"])
     assert response.status_code == 503
 
 
@@ -239,7 +284,7 @@ def test_gemini_parses_json_and_handles_none_and_errors(app):
 def test_llm_exception_text_never_reaches_client(make_app):
     gen, _ = _gemini_with([RuntimeError("SECRET-DETAIL")] * 3)
     client = make_app(SNIPPET_GENERATOR=gen).test_client()
-    response = client.post("/api/rounds", json={})
+    response = first_round(client)
     assert response.status_code == 503
     assert b"SECRET-DETAIL" not in response.data
 

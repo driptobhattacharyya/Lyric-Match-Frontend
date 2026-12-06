@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .catalog_rules import LANGUAGES, PACK_ID, song_key, validate_entry
+from .matching import TitleIndex, is_correct
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +164,7 @@ class Catalogue:
         self._pack_by_id = {p.id: p for p in self.packs}
         self.songs: tuple[Song, ...] = tuple(songs)
         self._by_id = {song.id: song for song in self.songs}
+        self.titles = TitleIndex((song.title, song.language) for song in self.songs)
         log.info("catalog_loaded packs=%d songs=%d", len(self.available_packs()), len(songs))
 
     def get(self, song_id: str) -> Song | None:
@@ -187,8 +189,13 @@ class Catalogue:
         excluded = set(exclude)
         return [song for song in base if song.id not in excluded] or base
 
+    def is_correct(self, guess: str, song: Song) -> bool:
+        """Type-mode answer check: lenient, but never for another catalogue title."""
+        return self.titles.is_correct(guess, song.title, song.language)
+
     def distractor_titles(self, song: Song, count: int, rng: random.Random) -> list[str]:
-        """Up to ``count`` other titles: same pack first, then same language, then any."""
+        """Up to ``count`` other titles: same pack first, then same language, then any.
+        Titles close enough to pass for the answer (or the answer for them) are skipped."""
         chosen: list[str] = []
         used = {song.title.casefold()}
         tiers = [
@@ -202,8 +209,9 @@ class Catalogue:
             for other in candidates:
                 if len(chosen) == count:
                     return chosen
-                if other.title.casefold() not in used:
-                    used.add(other.title.casefold())
+                key = other.title.casefold()
+                if key not in used and not _confusable(other.title, song):
+                    used.add(key)
                     chosen.append(other.title)
         return chosen
 
@@ -218,3 +226,9 @@ class Catalogue:
             if packs:
                 result.append({"id": lang.id, "name": lang.name, "packs": packs})
         return result
+
+
+def _confusable(title: str, song: Song) -> bool:
+    return is_correct(title, song.title, song.language) or is_correct(
+        song.title, title, song.language
+    )

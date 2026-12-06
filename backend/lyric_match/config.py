@@ -69,7 +69,16 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "CATALOG_DIR": env("CATALOG_DIR") or str(DEFAULT_CATALOG_DIR),
         "ROUNDS_PER_GAME": 8,
         "ROUND_SECONDS": {"type": 45, "choice": 20},
-        "RECEIPT_MAX_AGE_SECONDS": 60 * 60,
+        "HEARTS": 3,
+        "MAX_ATTEMPTS": {"type": 3, "choice": 1},
+        # A guess this long after the round's time limit closes it as a miss.
+        "GUESS_GRACE_SECONDS": 2.0,
+        # Games (and their tokens) expire this long after they started.
+        "GAME_MAX_AGE_SECONDS": 60 * 60,
+        # "memory" (default) or "supabase" (table game_states; needs SUPABASE_*).
+        "GAME_STORE": (env("GAME_STORE") or "memory").strip().lower(),
+        # Cap on games kept in process memory (oldest evicted first).
+        "MAX_GAMES_IN_MEMORY": _int("MAX_GAMES_IN_MEMORY", 10_000),
         "ALLOWED_ORIGINS": [
             o.strip().rstrip("/")
             for o in (env("ALLOWED_ORIGINS") or DEFAULT_ALLOWED_ORIGINS).split(",")
@@ -79,8 +88,14 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "SNIPPET_CACHE_PATH": env("SNIPPET_CACHE_PATH") or str(DEFAULT_SNIPPET_CACHE_PATH),
         "CACHE_HIT_PROBABILITY": _float("CACHE_HIT_PROBABILITY", 0.85),
         "MAX_VARIANTS_PER_SONG": 3,
-        "TOKEN_TTL_SECONDS": 15 * 60,
         "RATELIMIT_ENABLED": _bool("RATELIMIT_ENABLED", True),
+        # Client IP for rate limits. PROXY_HOPS = trusted proxies that append to
+        # X-Forwarded-For (Render: 1; default 1 on Render, else 0 = ignore XFF).
+        # CLIENT_IP_HEADER = a single-value header set by a trusted edge
+        # (e.g. CF-Connecting-IP) to use instead; empty to use X-Forwarded-For.
+        "PROXY_HOPS": _int("PROXY_HOPS", 1 if env("RENDER") else 0),
+        "CLIENT_IP_HEADER": (env("CLIENT_IP_HEADER") or "").strip() or None,
+        "RATE_LIMIT_GAMES": env("RATE_LIMIT_GAMES") or "10 per minute;200 per day",
         "RATE_LIMIT_ROUNDS": env("RATE_LIMIT_ROUNDS") or "20 per minute;300 per day",
         "RATE_LIMIT_ACTIONS": env("RATE_LIMIT_ACTIONS") or "60 per minute",
         "RATE_LIMIT_SCORES": env("RATE_LIMIT_SCORES") or "6 per minute;60 per day",
@@ -92,6 +107,8 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "SUPABASE_TRANSPORT": None,
         "LEADERBOARD_STORE": None,
         "SNIPPET_STORE": None,
+        "GAME_STATE_STORE": None,
+        "CLOCK": None,
     }
     settings.update(overrides or {})
     return settings

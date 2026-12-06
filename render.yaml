@@ -5,7 +5,7 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    # One worker: rate limits, snippet cache and LLM budget live in process memory.
+    # One worker: rate limits, snippet cache and game state live in process memory.
     startCommand: gunicorn --workers 1 --threads 4 --timeout 60 --bind 0.0.0.0:$PORT app:app
     healthCheckPath: /healthz
     envVars:
@@ -27,3 +27,6 @@ services:
         sync: false
       - key: MAX_LLM_CALLS_PER_DAY
         value: "200"
+      # Render's proxy appends the real client to X-Forwarded-For: trust one hop.
+      - key: PROXY_HOPS
+        value: "1"

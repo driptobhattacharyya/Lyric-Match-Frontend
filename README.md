@@ -8,8 +8,8 @@ Play it: **https://lyrics-match.driptobhattacharyya.com**
 
 ## What makes it interesting
 
-- **The answer never reaches the browser.** Each round is an encrypted, expiring token. The client holds only the lyrics, a title mask (`_____ __ ___`) and the token; the title is sent back only once the round is over.
-- **Tamper-resistant leaderboard.** The server computes each round's points itself, measuring elapsed time from when it issued the round, and signs them into a receipt. A score submission is just the list of receipts. The server verifies them, recomputes the streak multiplier, rejects mixed modes, stale rounds (over an hour old) and resubmitted games, and only then writes the score. The client cannot post an arbitrary number.
+- **The answer never reaches the browser.** Each round is an opaque token that points at server-side state. The client holds only the lyrics, a title mask (`_____ __ ___`) and the token; the title is sent back only once the round is over.
+- **Tamper-resistant leaderboard.** Every game lives on the server: rounds are issued strictly in order, attempts are capped (one pick in Easy, three guesses in Pro), hints and misses are recorded per round, a guess after the timer is a miss, and the server computes each round's points itself, measuring elapsed time from when it issued the round. A score submission is just the game token; the server checks the game is over, under an hour old and not submitted before, and computes the total from its own records. The client cannot post an arbitrary number.
 - **LLM cost controls.** Snippets are generated on demand, cached (in memory, optionally in a local file and in Supabase) and reused, with up to 3 variants per song. A global daily cap (`MAX_LLM_CALLS_PER_DAY`, default 200) falls back to cached snippets only. Per-IP rate limits apply to every route, CORS is an allowlist, and request bodies are capped at 16 KB.
 - **Provider fallback.** Gemini is tried first; if it fails or is unavailable, OpenAI is used. With neither, the API returns a clean `503 llm_unavailable` (stored snippets still work).
 - **Cold-start handling.** The backend runs on a free tier that sleeps. The frontend shows a warming screen and keeps polling `/healthz` (a cheap endpoint with no LLM or database call) until the API answers.
@@ -50,7 +50,7 @@ Full endpoint reference: [docs/api.md](docs/api.md).
 | Part | Stack |
 | --- | --- |
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Motion, Bun, ESLint, hosted on Cloudflare Workers (static assets) |
-| Backend | Python 3.13, Flask, Gunicorn, Flask-Limiter, flask-cors, `cryptography` (round tokens), RapidFuzz, httpx2 |
+| Backend | Python 3.13, Flask, Gunicorn, Flask-Limiter, flask-cors, `cryptography` (key derivation), RapidFuzz, httpx2 |
 | LLMs | Google Gemini (primary), OpenAI (fallback) |
 | Data | Supabase Postgres via PostgREST (optional), JSON song catalogue in the repo |
 | CI | GitHub Actions: ruff, pytest, catalogue validation, ESLint, bun test, build |
@@ -115,7 +115,7 @@ Step-by-step guide for Supabase, Render and Cloudflare Workers: [docs/deploy.md]
 
 - Secrets live only as environment variables on Render: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `SECRET_KEY` (Render generates the latter). Nothing secret is in the frontend bundle or the repo; `.env` files are git-ignored and only `.env.example` templates are committed. The only frontend setting, `VITE_API_URL`, is a public URL.
 - Supabase tables have row level security enabled with no policies, so the public anon key can read and write nothing. Only the backend, using the service-role key, touches the data.
-- Round tokens are encrypted and expire after 15 minutes; receipts are signed, so neither can be forged or read by the client.
+- Game and round tokens are random and carry no song data; game state stays on the server and expires an hour after the game started.
 - Set spend caps and alerts in the Gemini and OpenAI consoles as a second line of defence behind the in-app daily budget and rate limits.
 
 ## About the content

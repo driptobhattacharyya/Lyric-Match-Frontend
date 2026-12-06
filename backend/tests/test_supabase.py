@@ -1,7 +1,7 @@
 """Supabase/PostgREST integration against an in-memory fake (httpx2.MockTransport)."""
 
 import pytest
-from conftest import StubGenerator, assert_error, new_round, reveal
+from conftest import StubGenerator, assert_error, new_round, play_game, reveal
 from fake_postgrest import FakePostgrest
 
 from lyric_match.llm import GeminiGenerator
@@ -71,7 +71,7 @@ def test_client_errors_hide_details(db, failure):
 
 def test_stored_snippets_used_before_llm(make_db_app, db):
     generator = StubGenerator()
-    app = make_db_app(SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=1.0)
+    app = make_db_app(ROUNDS_PER_GAME=1, SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=1.0)
     song, exclude = _only(app, "Glass Harbour")
     _store_snippet(db, song, "stored placeholder one\nstored placeholder two")
     client = app.test_client()
@@ -85,7 +85,7 @@ def test_stored_snippets_used_before_llm(make_db_app, db):
 
 def test_generated_snippets_are_stored(make_db_app, db):
     generator = StubGenerator(name="gemini")
-    app = make_db_app(SNIPPET_GENERATOR=generator)
+    app = make_db_app(ROUNDS_PER_GAME=1, SNIPPET_GENERATOR=generator)
     song, exclude = _only(app, "Dil Ki Doori")
     body = new_round(app.test_client(), exclude=exclude)
     assert db.snippets == [
@@ -113,7 +113,7 @@ def test_store_without_llm_serves_rounds(make_db_app, db):
 
 def test_invalid_stored_snippets_ignored(make_db_app, db):
     generator = StubGenerator()
-    app = make_db_app(SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=1.0)
+    app = make_db_app(ROUNDS_PER_GAME=1, SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=1.0)
     song, exclude = _only(app, "Glass Harbour")
     _store_snippet(db, song, "तुम ही हो")
     body = new_round(app.test_client(), exclude=exclude)
@@ -149,17 +149,10 @@ def test_fake_db_never_calls_supabase(make_db_app, db):
 # --- leaderboard on Supabase ----------------------------------------------------
 
 
-def _receipts(client, state, results, mode="type"):
-    receipts = []
-    for correct in results:
-        token = new_round(client, mode=mode)["roundToken"]
-        if correct:
-            title = state.tokens.decode(token).title
-            body = client.post("/api/rounds/check", json={"roundToken": token, "guess": title}).json
-        else:
-            body = reveal(client, token)
-        receipts.append(body["receipt"])
-    return receipts
+def _finished(client, state, results):
+    token, outcomes = play_game(client, state, results)
+    assert outcomes[-1]["gameOver"] is True
+    return token
 
 
 def test_supabase_leaderboard_flow(make_db_app, db):
@@ -168,26 +161,32 @@ def test_supabase_leaderboard_flow(make_db_app, db):
     state = app.extensions["lyric_match"]
     assert client.get("/api/meta").json["leaderboard"] is True
 
-    first = _receipts(client, state, [True, True, False])
-    response = client.post("/api/scores", json={"name": "  Player One ", "receipts": first})
+    first = _finished(client, state, [True, True, False, False, False])
+    response = client.post("/api/scores", json={"name": "  Player One ", "gameToken": first})
     assert response.status_code == 200, response.json
     assert response.json["rank"] == 1 and response.json["score"] > 0
     row = db.scores[0]
     assert row["name"] == "Player One" and row["mode"] == "type"
-    assert row["correct"] == 2 and row["rounds"] == 3 and len(row["fingerprint"]) == 64
+    assert row["correct"] == 2 and row["rounds"] == 5 and len(row["fingerprint"]) == 64
     assert response.json["id"] == row["id"]
 
-    again = client.post("/api/scores", json={"name": "Someone Else", "receipts": first})
+    again = client.post("/api/scores", json={"name": "Someone Else", "gameToken": first})
     assert_error(again, 409, "duplicate_game")
 
-    second = _receipts(client, state, [False])
-    response = client.post("/api/scores", json={"name": "Zero", "receipts": second})
-    assert response.json == {"id": db.scores[1]["id"], "score": 0, "rank": 2}
+    second = _finished(client, state, [False, False, False])
+    response = client.post("/api/scores", json={"name": "Zero", "gameToken": second})
+    assert response.json == {
+        "id": db.scores[1]["id"],
+        "score": 0,
+        "correct": 0,
+        "rounds": 3,
+        "rank": 2,
+    }
 
     board = client.get("/api/leaderboard?mode=type&period=day&limit=5").json["entries"]
     assert [(e["rank"], e["name"], e["rounds"]) for e in board] == [
-        (1, "Player One", 3),
-        (2, "Zero", 1),
+        (1, "Player One", 5),
+        (2, "Zero", 3),
     ]
     assert board[0]["createdAt"].endswith("Z")
     assert client.get("/api/leaderboard?mode=choice").json == {"entries": []}
@@ -199,13 +198,13 @@ def test_supabase_leaderboard_flow(make_db_app, db):
 def test_supabase_leaderboard_errors_are_503(make_db_app, db, failure):
     app = make_db_app()
     client = app.test_client()
-    receipts = _receipts(client, app.extensions["lyric_match"], [True])
+    token = _finished(client, app.extensions["lyric_match"], [False, False, False])
     db.fail = failure
     assert_error(
-        client.post("/api/scores", json={"name": "Abc", "receipts": receipts}),
+        client.post("/api/scores", json={"name": "Abc", "gameToken": token}),
         503,
         "leaderboard_unavailable",
     )
     assert_error(client.get("/api/leaderboard"), 503, "leaderboard_unavailable")
     db.fail = None
-    assert client.post("/api/scores", json={"name": "Abc", "receipts": receipts}).status_code == 200
+    assert client.post("/api/scores", json={"name": "Abc", "gameToken": token}).status_code == 200

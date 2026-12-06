@@ -21,9 +21,21 @@ def bad_request(message: str) -> ApiError:
 
 
 def invalid_token(
-    message: str = "This round has expired or is invalid. Start a new round.",
+    message: str = "This game or round has expired or is invalid. Start a new game.",
 ) -> ApiError:
     return ApiError(400, "invalid_token", message)
+
+
+def game_over() -> ApiError:
+    return ApiError(409, "game_over", "This game is over.")
+
+
+def round_closed() -> ApiError:
+    return ApiError(409, "round_closed", "This round is already closed.")
+
+
+def state_unavailable() -> ApiError:
+    return ApiError(503, "internal_error", "The game server is busy. Please try again.")
 
 
 def llm_unavailable() -> ApiError:

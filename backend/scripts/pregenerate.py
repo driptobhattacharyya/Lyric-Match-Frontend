@@ -97,11 +97,15 @@ def main(argv: list[str] | None = None) -> int:
         songs = songs[: max(0, args.limit)]
 
     variants = max(1, args.variants)
-    cache = SnippetCache(variants, load_cache_file(args.output))
+    # Keep everything already in the file: a smaller --variants is only the
+    # generation target, never a reason to drop saved snippets.
+    existing = load_cache_file(args.output)
+    keep = max([variants, settings["MAX_VARIANTS_PER_SONG"], *map(len, existing.values())])
+    cache = SnippetCache(keep, existing)
     calls = 0
     for song in songs:
         if store is not None and len(cache.get(song.cache_key)) < variants:
-            for text in store.fetch(song, limit=variants):
+            for text in store.fetch(song, limit=variants) or []:
                 cache.add(song.cache_key, text)
         attempts = 0
         while len(cache.get(song.cache_key)) < variants and attempts < variants + 2:
