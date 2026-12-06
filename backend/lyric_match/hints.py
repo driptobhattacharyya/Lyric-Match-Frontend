@@ -39,3 +39,20 @@ def letters_hint(title: str, seed: str, level: int) -> str:
         target = round(_LEVEL_FRACTION[lvl] * len(positions))
         count = min(most, max(count + 1, target))
     return title_mask(title, set(order[:count]))
+
+
+_BRACKETED = re.compile(r"\s*[(\[][^)\]]*[)\]]")
+MIN_HIDDEN_LETTERS = 4
+
+
+def hide_title(lyrics: str, title: str) -> str:
+    """Blank out the song title where the snippet quotes it ("Shake it off" ->
+    "_____ __ ___"), so the lyrics never give the answer away. Titles shorter
+    than four letters are left alone (they are ordinary words)."""
+    for form in sorted({title, _BRACKETED.sub("", title).strip()}, key=len, reverse=True):
+        words = _WORD.findall(form)
+        if not words or sum(len(w) for w in words) < MIN_HIDDEN_LETTERS:
+            continue
+        pattern = r"(?<![^\W_])" + r"[\W_]+".join(re.escape(w) for w in words) + r"(?![^\W_])"
+        lyrics = re.sub(pattern, lambda m: title_mask(m.group(0)), lyrics, flags=re.IGNORECASE)
+    return lyrics

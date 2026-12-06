@@ -39,7 +39,7 @@ from .games import (
     round_token,
     same,
 )
-from .hints import letters_hint, title_mask
+from .hints import hide_title, letters_hint, title_mask
 from .leaderboard import (
     PERIODS,
     DuplicateGame,
@@ -271,6 +271,7 @@ def create_blueprint(limiter: Limiter) -> Blueprint:
                 log.warning("round_unavailable")
                 raise llm_unavailable()
             song, lyrics = picked
+            lyrics = hide_title(lyrics, song.title)  # a quoted title would give it away
 
             options = None
             if mode == "choice":

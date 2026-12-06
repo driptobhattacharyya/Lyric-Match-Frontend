@@ -335,6 +335,21 @@ def test_answer_never_in_round_response(client, state):
             assert song.id not in json.dumps(body)
 
 
+def test_title_quoted_in_the_lyrics_is_blanked(make_app):
+    class Quoting(StubGenerator):
+        def generate(self, song, timeout=None):
+            self.calls.append(song.id)
+            return f"we sing {song.title} tonight\nand {song.title.upper()} again"
+
+    app = make_app(SNIPPET_GENERATOR=Quoting())
+    client = app.test_client()
+    for _ in range(5):
+        body = new_round(client, packs=["en-alpha"])
+        song = song_of(app, body["roundToken"])
+        assert song.title.casefold() not in body["lyrics"].casefold()
+        assert body["lyrics"].startswith("we sing ") and "_" in body["lyrics"]
+
+
 def test_llm_never_sees_user_input(make_app):
     generator = StubGenerator()
     client = make_app(SNIPPET_GENERATOR=generator).test_client()

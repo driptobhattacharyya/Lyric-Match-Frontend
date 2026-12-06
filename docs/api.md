@@ -78,6 +78,7 @@ Response:
 ```
 
 `titleMask` is the title with letters and digits replaced by `_`; spaces and punctuation are kept.
+Where the lyrics quote the title (four letters or more), it is blanked out the same way.
 `options` is an array of four distinct titles (the right one included, distractors from the same
 pack first, then the same language) in choice mode, otherwise null.
 

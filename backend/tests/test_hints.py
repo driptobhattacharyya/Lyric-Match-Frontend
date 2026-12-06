@@ -1,7 +1,7 @@
 import pytest
 from conftest import FIXTURE_CATALOG
 
-from lyric_match.hints import letters_hint, title_mask
+from lyric_match.hints import hide_title, letters_hint, title_mask
 from lyric_match.songs import read_catalog
 
 RAW_SONGS = [
@@ -71,3 +71,18 @@ def test_real_catalogue_hint_levels():
         assert len(shown[2]) < len(letters), title
         for before, after in zip(shown, shown[1:], strict=False):
             assert before < after or len(after) == len(letters) - 1, title
+
+
+@pytest.mark.parametrize(
+    ("lyrics", "title", "expected"),
+    [
+        ("we got bad blood\nmad love", "Bad Blood", "we got ___ _____\nmad love"),
+        ("I SHAKE it-off", "Shake It Off", "I _____ __-___"),
+        ("all the single ladies", "Single Ladies (Put a Ring on It)", "all the ______ ______"),
+        ("badblood and unbad blood", "Bad Blood", "badblood and unbad blood"),
+        ("try and try again", "Try", "try and try again"),
+        ("tum hi ho\nmeri aashiqui", "Tum Hi Ho", "___ __ __\nmeri aashiqui"),
+    ],
+)
+def test_hide_title(lyrics, title, expected):
+    assert hide_title(lyrics, title) == expected
