@@ -10,10 +10,10 @@ from dotenv import load_dotenv
 from flask import Flask
 from flask_cors import CORS
 from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .api import create_blueprint
+from .client_ip import make_client_ip
 from .config import load_settings
 from .errors import register_error_handlers
 from .keys import derive_key
@@ -150,7 +150,8 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         allow_headers=["Content-Type"],
         max_age=600,
     )
-    limiter = Limiter(get_remote_address, app=app)
+    # Per-client-IP limits; trusts the Worker proxy's IP header only with the shared secret.
+    limiter = Limiter(make_client_ip(settings["PROXY_SHARED_SECRET"]), app=app)
     # Route decorators hold the limiter weakly; keep it alive with the app.
     app.extensions["lyric_match_limiter"] = limiter
     register_error_handlers(app)
@@ -164,7 +165,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
 
     log.info(
         "app_ready gemini=%s openai=%s fake_llm=%s database=%s leaderboard=%s origins=%s "
-        "daily_budget=%s",
+        "daily_budget=%s proxy_trust=%s",
         settings["GEMINI_MODEL"] if settings["GEMINI_API_KEY"] else "off",
         settings["OPENAI_MODEL"] if settings["OPENAI_API_KEY"] else "off",
         settings["FAKE_LLM"],
@@ -172,5 +173,6 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         "memory" if settings["FAKE_DB"] else ("on" if leaderboard is not None else "off"),
         ",".join(settings["ALLOWED_ORIGINS"]),
         settings["MAX_LLM_CALLS_PER_DAY"],
+        "on" if settings["PROXY_SHARED_SECRET"] else "off",
     )
     return app

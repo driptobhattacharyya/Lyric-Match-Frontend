@@ -70,6 +70,9 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
             for o in (env("ALLOWED_ORIGINS") or DEFAULT_ALLOWED_ORIGINS).split(",")
             if o.strip()
         ],
+        # Shared with the frontend Worker proxy; when it matches, X-Proxy-Client-IP is
+        # trusted as the client IP for rate limiting. Unset: that header is ignored.
+        "PROXY_SHARED_SECRET": (env("PROXY_SHARED_SECRET") or "").strip() or None,
         "MAX_LLM_CALLS_PER_DAY": _int("MAX_LLM_CALLS_PER_DAY", 200),
         "SNIPPET_CACHE_PATH": env("SNIPPET_CACHE_PATH") or str(DEFAULT_SNIPPET_CACHE_PATH),
         "CACHE_HIT_PROBABILITY": _float("CACHE_HIT_PROBABILITY", 0.85),

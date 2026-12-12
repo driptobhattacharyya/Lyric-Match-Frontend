@@ -25,5 +25,8 @@ services:
         generateValue: true
       - key: ALLOWED_ORIGINS
         sync: false
+      # Same value as the frontend Worker secret; lets the backend trust the proxied client IP.
+      - key: PROXY_SHARED_SECRET
+        sync: false
       - key: MAX_LLM_CALLS_PER_DAY
         value: "200"

@@ -61,6 +61,83 @@ def test_rate_limit_is_per_client_ip_behind_proxy(make_app):
     assert client.post("/api/rounds", json={}, headers=b).status_code == 200
 
 
+# --- client IP behind the Worker proxy -------------------------------------------
+
+PROXY_SECRET = "proxy-test-secret"
+CLOUDFLARE = {"X-Forwarded-For": "198.51.100.7"}  # Worker egress, as seen through Render
+
+
+def _proxied(ip, secret=PROXY_SECRET):
+    headers = {**CLOUDFLARE, "X-Proxy-Client-IP": ip}
+    if secret is not None:
+        headers["X-Proxy-Secret"] = secret
+    return headers
+
+
+def _limited_client(make_app, **overrides):
+    app = make_app(RATELIMIT_ENABLED=True, RATE_LIMIT_ROUNDS="1 per minute", **overrides)
+    return app.test_client()
+
+
+def _key_for(make_app, headers, **overrides):
+    app = make_app(**overrides)
+    key_func = app.extensions["lyric_match_limiter"]._key_func
+    # test_request_context skips ProxyFix, so set the address it would produce.
+    environ = {"REMOTE_ADDR": CLOUDFLARE["X-Forwarded-For"]}
+    with app.test_request_context(
+        "/api/rounds", method="POST", headers=headers, environ_base=environ
+    ):
+        return key_func()
+
+
+def test_proxy_client_ip_trusted_with_matching_secret(make_app):
+    assert (
+        _key_for(make_app, _proxied("203.0.113.1"), PROXY_SHARED_SECRET=PROXY_SECRET)
+        == "203.0.113.1"
+    )
+    client = _limited_client(make_app, PROXY_SHARED_SECRET=PROXY_SECRET)
+    # Same Cloudflare address, different visitors: limited separately.
+    assert client.post("/api/rounds", json={}, headers=_proxied("203.0.113.1")).status_code == 200
+    assert client.post("/api/rounds", json={}, headers=_proxied("203.0.113.1")).status_code == 429
+    assert client.post("/api/rounds", json={}, headers=_proxied("2001:db8::1")).status_code == 200
+
+
+def test_proxy_client_ip_ignored_with_wrong_secret(make_app):
+    headers = _proxied("203.0.113.1", secret="guess")
+    assert _key_for(make_app, headers, PROXY_SHARED_SECRET=PROXY_SECRET) == "198.51.100.7"
+    client = _limited_client(make_app, PROXY_SHARED_SECRET=PROXY_SECRET)
+    # A spoofer rotating the IP header is still limited by its real address.
+    assert client.post("/api/rounds", json={}, headers=headers).status_code == 200
+    spoofed = _proxied("203.0.113.2", secret="guess")
+    assert client.post("/api/rounds", json={}, headers=spoofed).status_code == 429
+
+
+def test_proxy_client_ip_ignored_without_secret_header(make_app):
+    headers = _proxied("203.0.113.1", secret=None)
+    assert _key_for(make_app, headers, PROXY_SHARED_SECRET=PROXY_SECRET) == "198.51.100.7"
+
+
+def test_proxy_client_ip_ignored_when_no_secret_configured(make_app):
+    # Before the secret is set, even a request carrying both headers is not trusted.
+    assert _key_for(make_app, _proxied("203.0.113.1", secret="")) == "198.51.100.7"
+    assert _key_for(make_app, _proxied("203.0.113.1")) == "198.51.100.7"
+
+
+def test_proxy_client_ip_malformed_falls_back(make_app):
+    headers = _proxied("not-an-ip, 203.0.113.1")
+    assert _key_for(make_app, headers, PROXY_SHARED_SECRET=PROXY_SECRET) == "198.51.100.7"
+
+
+def test_cors_allows_site_origin_through_proxy(make_app):
+    # The Worker forwards the browser's Origin on POSTs; the production origin is allowed.
+    site = "https://lyrics-match.driptobhattacharyya.com"
+    client = make_app(FAKE_DB=True, ALLOWED_ORIGINS=[site]).test_client()
+    headers = {"Origin": site, **_proxied("203.0.113.1")}
+    response = client.post("/api/rounds", json={}, headers=headers)
+    assert response.status_code == 200
+    assert response.headers.get("Access-Control-Allow-Origin") == site
+
+
 def test_action_rate_limit_shared(make_app):
     app = make_app(RATELIMIT_ENABLED=True, RATE_LIMIT_ACTIONS="2 per minute")
     client = app.test_client()

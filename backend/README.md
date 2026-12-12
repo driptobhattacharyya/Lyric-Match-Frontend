@@ -34,6 +34,7 @@ python scripts/pregenerate.py --pack hi-indie --limit 50 --variants 2 --max-call
 | `SUPABASE_URL` | none | Project URL (optional: leaderboard and snippet cache). |
 | `SUPABASE_SERVICE_ROLE_KEY` | none | Server-only key for Supabase. |
 | `ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated CORS allowlist. |
+| `PROXY_SHARED_SECRET` | none | Shared with the frontend Worker proxy (same value as its Worker secret). When `X-Proxy-Secret` matches (constant-time compare), `X-Proxy-Client-IP` is used as the client IP for rate limits; otherwise that header is ignored and the address Render sees is used. |
 | `MAX_LLM_CALLS_PER_DAY` | `200` | Global LLM call cap per UTC day, then cached snippets only. |
 | `FAKE_LLM` | `0` | `1` = deterministic placeholder lyrics, no LLM calls. |
 | `FAKE_DB` | `0` | `1` = in-memory leaderboard, Supabase never called. |

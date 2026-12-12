@@ -48,6 +48,7 @@ BASE_CONFIG = {
     "RATELIMIT_ENABLED": False,
     "SNIPPET_CACHE_PATH": None,
     "MAX_LLM_CALLS_PER_DAY": 200,
+    "PROXY_SHARED_SECRET": None,
 }
 
 
