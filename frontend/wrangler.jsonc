@@ -1,10 +1,22 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // Static-assets-only Worker: no `main` script, Cloudflare serves ./dist directly.
+  // Static assets from ./dist plus a small Worker (worker/index.ts) that proxies
+  // the API to Render, so the browser only talks to this site's own origin.
   "name": "lyric-match",
+  "main": "./worker/index.ts",
   "compatibility_date": "2026-11-13",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Only API paths reach the Worker script; everything else is served as assets.
+    // Keep in sync with the paths src/lib/api.ts calls.
+    "run_worker_first": ["/api/*", "/healthz"]
+  },
+  "vars": {
+    "API_ORIGIN": "https://lyric-match-api-rt8s.onrender.com"
   }
+  // Secret (set with `wrangler secret put PROXY_SHARED_SECRET`, never in this file):
+  //   PROXY_SHARED_SECRET  must equal the backend's PROXY_SHARED_SECRET. Optional:
+  //   without it the proxy works, but the backend rate-limits by Cloudflare's IP.
 }

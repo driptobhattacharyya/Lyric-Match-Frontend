@@ -1,7 +1,7 @@
 name: Deploy frontend to Cloudflare
 
 # Every push to main that touches the frontend builds it and ships it to the
-# `lyric-match` Cloudflare Worker (static assets). Manual runs are available
+# `lyric-match` Cloudflare Worker (static assets plus the API proxy script). Manual runs are available
 # from the Actions tab via "Run workflow".
 on:
   push:
@@ -36,8 +36,9 @@ jobs:
       - name: Build
         run: bun run build
         env:
-          # Public URL of the Flask API on Render, baked in at build time.
-          VITE_API_URL: https://lyric-match-api-rt8s.onrender.com
+          # Empty = same origin: the Worker proxies /api/* and /healthz to Render
+          # (API_ORIGIN in wrangler.jsonc), so the browser never calls onrender.com.
+          VITE_API_URL: ''
 
       - name: Deploy
         run: bunx wrangler deploy

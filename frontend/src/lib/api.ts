@@ -15,7 +15,16 @@ import type {
   ScoreSubmission,
 } from '../game/types'
 
-export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '')
+/**
+ * Base URL for API calls. An explicitly empty VITE_API_URL means same origin
+ * (production: the site's Worker proxies /api/* and /healthz to the backend);
+ * unset falls back to the local Flask dev server.
+ */
+export function resolveApiUrl(raw: string | undefined): string {
+  return (raw ?? 'http://localhost:5000').trim().replace(/\/+$/, '')
+}
+
+export const API_URL = resolveApiUrl(import.meta.env.VITE_API_URL)
 
 /** Render's free tier can take up to a minute to boot. */
 export const WARMUP_BUDGET_MS = 90_000
