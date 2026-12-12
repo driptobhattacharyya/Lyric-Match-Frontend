@@ -30,26 +30,26 @@ Play it: **https://lyrics-match.driptobhattacharyya.com**
 ```mermaid
 flowchart LR
     B[Browser<br/>React SPA]
-    CF[Cloudflare Worker<br/>static assets]
+    CF[Cloudflare Worker<br/>static assets + API proxy]
     API[Render<br/>Flask API]
     G[Gemini]
     O[OpenAI<br/>fallback]
     S[(Supabase<br/>leaderboard + snippet cache)]
 
-    B -->|loads app| CF
-    B -->|JSON over HTTPS| API
+    B -->|app + JSON, same origin| CF
+    CF -->|/api/*, /healthz| API
     API -->|primary| G
     API -->|fallback| O
     API -->|optional| S
 ```
 
-Full endpoint reference: [docs/api.md](docs/api.md).
+The browser only talks to the site's own origin: the Worker (`frontend/worker/index.ts`) serves the SPA and proxies `/api/*` and `/healthz` to Render, so content blockers that block third-party requests do not break the game. Full endpoint reference: [docs/api.md](docs/api.md).
 
 ## Tech stack
 
 | Part | Stack |
 | --- | --- |
-| Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Motion, Bun, ESLint, hosted on Cloudflare Workers (static assets) |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Motion, Bun, ESLint, hosted on Cloudflare Workers (static assets plus a small API proxy script) |
 | Backend | Python 3.13, Flask, Gunicorn, Flask-Limiter, flask-cors, `cryptography` (round tokens), RapidFuzz, httpx2 |
 | LLMs | Google Gemini (primary), OpenAI (fallback) |
 | Data | Supabase Postgres via PostgREST (optional), JSON song catalogue in the repo |
@@ -65,6 +65,7 @@ backend/            Flask API (see backend/README.md)
   tests/
 frontend/           React app (see frontend/README.md)
   src/              screens, components, game rules and reducer
+  worker/           Cloudflare Worker: static assets + API proxy to Render
   tests/mock-api/   standalone mock of the API for UI work
 docs/               api.md, deploy.md
 render.yaml         Render blueprint for the backend
@@ -113,7 +114,8 @@ Step-by-step guide for Supabase, Render and Cloudflare Workers: [docs/deploy.md]
 
 ## Security notes
 
-- Secrets live only as environment variables on Render: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `SECRET_KEY` (Render generates the latter). Nothing secret is in the frontend bundle or the repo; `.env` files are git-ignored and only `.env.example` templates are committed. The only frontend setting, `VITE_API_URL`, is a public URL.
+- Secrets live only as environment variables on Render: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SECRET_KEY` (Render generates it) and `PROXY_SHARED_SECRET`, which is also a Worker secret on Cloudflare. Nothing secret is in the frontend bundle or the repo; `.env` and `.dev.vars` files are git-ignored and only `.env.example` templates are committed. The only frontend build setting, `VITE_API_URL`, is a public URL (empty in production: same origin).
+- Rate limits are per client IP. Behind the Worker proxy the backend trusts the visitor IP header (`X-Proxy-Client-IP`) only when `X-Proxy-Secret` matches `PROXY_SHARED_SECRET` (constant-time compare); otherwise it uses the address Render sees.
 - Supabase tables have row level security enabled with no policies, so the public anon key can read and write nothing. Only the backend, using the service-role key, touches the data.
 - Round tokens are encrypted and expire after 15 minutes; receipts are signed, so neither can be forged or read by the client.
 - Set spend caps and alerts in the Gemini and OpenAI consoles as a second line of defence behind the in-app daily budget and rate limits.
