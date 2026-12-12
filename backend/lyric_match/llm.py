@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from typing import Protocol
 
@@ -49,6 +50,7 @@ def build_prompt(song: Song) -> str:
 
 
 class SnippetGenerator(Protocol):
+    name: str
     #: Whether calls spend real API quota (and so count against the daily budget).
     uses_quota: bool
 
@@ -80,6 +82,58 @@ def parse_snippet_json(text: object) -> str | None:
     except ValueError:
         return None
     return clean_snippet(data.get("lyrics")) if isinstance(data, dict) else None
+
+
+# Phrases an assistant uses when it declines or talks about the request instead of
+# answering it. Each is specific enough not to match ordinary lyric lines (a line
+# may start with "Sorry" or contain "can't" and still be a lyric).
+_REFUSAL_PATTERNS = [
+    re.compile(p)
+    for p in (
+        r"\bi(?: can't| cannot| can not| am unable to|'m unable to| am not able to"
+        r"|'m not able to) (?:provide|reproduce|quote|share)\b",
+        r"\bcan(?:'t|not) share (?:the |these |those |its |any |full |complete )*"
+        r"(?:lyrics|lines|passage|text|song)\b",
+        r"\bcopyrighted\b",
+        r"\bi'?m sorry,? but i(?: can't| cannot| am unable to|'m unable to| am not able to)"
+        r" (?:provide|share|quote|reproduce|help with|assist with|comply)\b",
+        r"\bas an ai\b",
+        r"\bsummari[sz]e (?:the|this|that) (?:passage|song|lyrics)\b",
+        r"\bi can help (?:you )?identify\b",
+        r"\blyrics (?:are|is) (?:protected|copyrighted|under copyright)\b",
+        r"\bquoted lyrics\b",
+    )
+]
+_LYRICS_TALK = re.compile(r"\b(?:lyrics?|quot(?:e|ed|es|ing))\b")
+
+
+def looks_like_refusal(text: str, title: str | None = None) -> bool:
+    """True when ``text`` reads as an assistant refusal or meta-text, not lyrics.
+
+    Conservative on purpose: besides the refusal phrases above, a line is only
+    rejected for naming the song's own ``title`` when that same line also talks
+    about lyrics or quoting.
+    """
+    normalized = text.lower().replace("\u2019", "'").replace("\u2018", "'")
+    lines = normalized.splitlines()
+    if any(p.search(line) for line in lines for p in _REFUSAL_PATTERNS):
+        return True
+    needle = (title or "").strip().lower()
+    if needle:
+        title_re = re.compile(r"(?<!\w)" + re.escape(needle) + r"(?!\w)")
+        for line in lines:
+            if title_re.search(line) and _LYRICS_TALK.search(line):
+                return True
+    return False
+
+
+def accept_snippet(raw: object, song: Song, provider: str) -> str | None:
+    """Clean a generator's output; None (logged) if unusable or a refusal."""
+    text = clean_snippet(raw)
+    if text and looks_like_refusal(text, song.title):
+        log.warning("llm_refusal provider=%s song_id=%s", provider, song.id)
+        return None
+    return text
 
 
 class FakeGenerator:

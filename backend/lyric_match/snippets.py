@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Protocol
 
-from .llm import SnippetGenerator, clean_snippet
+from .llm import SnippetGenerator, accept_snippet, clean_snippet, looks_like_refusal
 from .songs import Song
 
 log = logging.getLogger(__name__)
@@ -86,6 +86,12 @@ class SnippetCache:
             return {k: list(v) for k, v in self._data.items()}
 
 
+def _usable(text: str | None, cache_key: str) -> bool:
+    """A stored snippet is served only if it is clean and not a saved refusal."""
+    title = cache_key.split("|", 1)[0]
+    return bool(text) and not looks_like_refusal(text, title)
+
+
 def load_cache_file(path: str | os.PathLike | None) -> dict[str, list[str]]:
     if not path or not Path(path).is_file():
         return {}
@@ -93,7 +99,7 @@ def load_cache_file(path: str | os.PathLike | None) -> dict[str, list[str]]:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         snippets = data["snippets"]
         result = {
-            str(key): [s for s in map(clean_snippet, variants) if s]
+            str(key): [s for s in map(clean_snippet, variants) if _usable(s, str(key))]
             for key, variants in snippets.items()
             if isinstance(variants, list)
         }
@@ -174,7 +180,7 @@ class SnippetService:
                 return []
             self._store_checked[song.cache_key] = now
         for text in self.store.fetch(song):
-            if clean_snippet(text):
+            if _usable(clean_snippet(text), song.cache_key):
                 self.cache.add(song.cache_key, text)
         return self.cache.get(song.cache_key)
 
@@ -186,13 +192,15 @@ class SnippetService:
             if generator.uses_quota and not self.budget.try_consume():
                 log.warning("llm_budget_exhausted")
                 return None
+            name = getattr(generator, "name", type(generator).__name__)
             try:
-                text = clean_snippet(generator.generate(song))
+                # Refusals are rejected here, so they never reach the cache or the store.
+                text = accept_snippet(generator.generate(song), song, name)
             except Exception as exc:  # adapters catch their own errors; belt and braces
                 log.warning("llm_generator_error song_id=%s error=%s", song.id, type(exc).__name__)
                 text = None
             if text:
-                return text, getattr(generator, "name", type(generator).__name__)
+                return text, name
         return None
 
     def snippet_for(self, song: Song) -> str | None:

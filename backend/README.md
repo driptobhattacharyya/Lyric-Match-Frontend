@@ -43,3 +43,5 @@ python scripts/pregenerate.py --pack hi-indie --limit 50 --variants 2 --max-call
 | `RATE_LIMIT_ROUNDS` / `_ACTIONS` / `_SCORES` / `_READS` | `20 per minute;300 per day` / `60 per minute` / `6 per minute;60 per day` / `60 per minute` | Per-IP limits. |
 
 Further tunables (timeouts, `CACHE_HIT_PROBABILITY`, `CATALOG_DIR`) are in `lyric_match/config.py`.
+
+Every provider's output is checked before use: text that reads as an assistant refusal or meta-text (for example "I can't provide…", "copyrighted", or a line naming the song's title while talking about its lyrics) is rejected like an unusable response, logged as `llm_refusal provider=… song_id=…`, and the next provider is tried. Rejected text is never cached or stored, and such entries already in the cache file or Supabase are skipped on load.

@@ -26,7 +26,12 @@ from dotenv import load_dotenv  # noqa: E402
 
 from lyric_match.config import load_settings  # noqa: E402
 from lyric_match.keys import derive_key  # noqa: E402
-from lyric_match.llm import GeminiGenerator, OpenAIGenerator, clean_snippet  # noqa: E402
+from lyric_match.llm import (  # noqa: E402
+    GeminiGenerator,
+    OpenAIGenerator,
+    accept_snippet,
+    looks_like_refusal,
+)
 from lyric_match.snippets import SnippetCache, load_cache_file, save_cache_file  # noqa: E402
 from lyric_match.songs import Catalogue  # noqa: E402
 from lyric_match.supabase import PostgrestClient, SupabaseSnippetStore  # noqa: E402
@@ -102,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     for song in songs:
         if store is not None and len(cache.get(song.cache_key)) < variants:
             for text in store.fetch(song, limit=variants):
-                cache.add(song.cache_key, text)
+                if not looks_like_refusal(text, song.title):
+                    cache.add(song.cache_key, text)
         attempts = 0
         while len(cache.get(song.cache_key)) < variants and attempts < variants + 2:
             attempts += 1
@@ -114,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
                 if calls:
                     time.sleep(args.delay)
                 calls += 1
-                text = clean_snippet(generator.generate(song))
+                text = accept_snippet(generator.generate(song), song, generator.name)
                 if text:
                     provider = generator.name
                     break
