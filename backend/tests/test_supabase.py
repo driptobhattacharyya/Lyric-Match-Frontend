@@ -125,7 +125,8 @@ def test_invalid_stored_snippets_ignored(make_db_app, db):
 def test_database_errors_degrade_to_memory(make_db_app, db, failure):
     db.fail = failure
     generator = StubGenerator()
-    app = make_db_app(SNIPPET_GENERATOR=generator)
+    # Never serve from the memory cache, so a repeated song still calls the LLM.
+    app = make_db_app(SNIPPET_GENERATOR=generator, CACHE_HIT_PROBABILITY=0.0)
     client = app.test_client()
     for _ in range(3):
         new_round(client)
