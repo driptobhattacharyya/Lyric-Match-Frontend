@@ -9,7 +9,7 @@ from typing import Any
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_OPENAI_MODEL = "gpt-5.4-mini"
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 DEFAULT_ALLOWED_ORIGINS = "http://localhost:5173"
 DEFAULT_SNIPPET_CACHE_PATH = BACKEND_DIR / "data" / "snippets.json"
 DEFAULT_CATALOG_DIR = BACKEND_DIR / "lyric_match" / "catalog"

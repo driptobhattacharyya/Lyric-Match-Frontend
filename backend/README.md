@@ -29,7 +29,7 @@ python scripts/pregenerate.py --pack hi-indie --limit 50 --variants 2 --max-call
 | `GEMINI_API_KEY` | none | Primary LLM provider. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model name. |
 | `OPENAI_API_KEY` | none | Fallback LLM provider. |
-| `OPENAI_MODEL` | `gpt-5.4-mini` | OpenAI model name. |
+| `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name. |
 | `OPENAI_REASONING_EFFORT` | `low` | Sent to OpenAI; empty to omit. |
 | `SUPABASE_URL` | none | Project URL (optional: leaderboard and snippet cache). |
 | `SUPABASE_SERVICE_ROLE_KEY` | none | Server-only key for Supabase. |
