@@ -1,0 +1,46 @@
+name: Deploy frontend to Cloudflare
+
+# Every push to main that touches the frontend builds it and ships it to the
+# `lyric-match` Cloudflare Worker (static assets). Manual runs are available
+# from the Actions tab via "Run workflow".
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/deploy-frontend.yml'
+  workflow_dispatch:
+
+# One in-flight deploy at a time; a newer push supersedes an older run.
+concurrency:
+  group: deploy-frontend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run build
+        env:
+          # Public URL of the Flask API on Render, baked in at build time.
+          VITE_API_URL: https://lyric-match-api-rt8s.onrender.com
+
+      - name: Deploy
+        run: bunx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: e675e1e8d054d9f25cb0c83ed51d6b3d
