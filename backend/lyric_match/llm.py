@@ -1,5 +1,7 @@
-"""Lyric snippet generators: Gemini (primary), OpenAI (fallback), and a
+"""Lyric snippet generators (Groq, Gemini, OpenAI), the refusal filter, and a
 deterministic fake for dev/e2e.
+
+The provider order comes from LLM_PROVIDERS (default groq,gemini,openai).
 
 Only catalogue data (title, artist, film) ever goes into a prompt, never user
 input. Keys are never logged.
@@ -11,7 +13,7 @@ import json
 import logging
 import re
 import threading
-from typing import Protocol
+from typing import Any, Protocol
 
 from .latin import is_latin_text
 from .songs import Song
@@ -280,3 +282,86 @@ class OpenAIGenerator:
         if snippet is None:
             log.warning("llm_unusable_response provider=openai song_id=%s", song.id)
         return snippet
+
+
+class GroqGenerator:
+    """Groq's OpenAI-compatible Chat Completions API, with JSON-object output."""
+
+    name = "groq"
+    uses_quota = True
+    BASE_URL = "https://api.groq.com/openai/v1"
+
+    def __init__(self, api_key: str | None, model: str | None, timeout_seconds: float):
+        self._api_key = api_key
+        self._model = model
+        self._timeout = timeout_seconds
+        self._client = None
+        self._lock = threading.Lock()
+
+    @property
+    def available(self) -> bool:
+        # No default model: without GROQ_MODEL the provider stays off.
+        return bool(self._api_key and self._model)
+
+    def _get_client(self):
+        with self._lock:
+            if self._client is None:
+                from openai import OpenAI
+
+                self._client = OpenAI(
+                    api_key=self._api_key,
+                    base_url=self.BASE_URL,
+                    timeout=self._timeout,
+                    max_retries=1,
+                )
+            return self._client
+
+    def generate(self, song: Song) -> str | None:
+        if not self.available:
+            return None
+        try:
+            response = self._get_client().chat.completions.create(
+                model=self._model,
+                messages=[{"role": "user", "content": build_prompt(song)}],
+                response_format={"type": "json_object"},
+                temperature=0.9,
+                max_completion_tokens=2000,
+            )
+            text = response.choices[0].message.content if response.choices else None
+        except Exception as exc:  # network, quota, SDK errors: all "no snippet"
+            log.warning(
+                "llm_call_failed provider=groq song_id=%s error=%s status=%s",
+                song.id,
+                type(exc).__name__,
+                getattr(exc, "status_code", None),
+            )
+            return None
+        snippet = parse_snippet_json(text)
+        if snippet is None:
+            log.warning("llm_unusable_response provider=groq song_id=%s", song.id)
+        return snippet
+
+
+def build_generators(settings: dict[str, Any]) -> list[SnippetGenerator]:
+    """Real providers in LLM_PROVIDERS order (unavailable ones included)."""
+    if settings.get("GROQ_API_KEY") and not settings.get("GROQ_MODEL"):
+        log.warning("GROQ_API_KEY is set but GROQ_MODEL is not: the Groq provider is off")
+    factories = {
+        "groq": lambda: GroqGenerator(
+            api_key=settings.get("GROQ_API_KEY"),
+            model=settings.get("GROQ_MODEL"),
+            timeout_seconds=settings["GROQ_TIMEOUT_SECONDS"],
+        ),
+        "gemini": lambda: GeminiGenerator(
+            api_key=settings["GEMINI_API_KEY"],
+            model=settings["GEMINI_MODEL"],
+            timeout_seconds=settings["GEMINI_TIMEOUT_SECONDS"],
+        ),
+        "openai": lambda: OpenAIGenerator(
+            api_key=settings["OPENAI_API_KEY"],
+            model=settings["OPENAI_MODEL"],
+            timeout_seconds=settings["OPENAI_TIMEOUT_SECONDS"],
+            reasoning_effort=settings["OPENAI_REASONING_EFFORT"],
+        ),
+    }
+    return [factories[name]() for name in settings["LLM_PROVIDERS"]]

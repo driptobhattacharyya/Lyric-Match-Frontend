@@ -5,9 +5,11 @@ import json
 import pytest
 from conftest import StubGenerator, assert_error, new_round
 
+from lyric_match.config import load_settings, parse_llm_providers
 from lyric_match.llm import (
     FakeGenerator,
     GeminiGenerator,
+    GroqGenerator,
     OpenAIGenerator,
     build_prompt,
     clean_snippet,
@@ -102,10 +104,67 @@ def test_fake_llm_ignores_keys(make_app):
 
 
 def test_default_chain_order(make_app):
-    app = make_app(SNIPPET_GENERATOR=None, GEMINI_API_KEY="g", OPENAI_API_KEY="o")
+    app = make_app(
+        SNIPPET_GENERATOR=None,
+        GROQ_API_KEY="q",
+        GROQ_MODEL="groq-test-model",
+        GEMINI_API_KEY="g",
+        OPENAI_API_KEY="o",
+    )
     gens = app.extensions["lyric_match"].snippets.generators
-    assert [type(g) for g in gens] == [GeminiGenerator, OpenAIGenerator]
+    assert [type(g) for g in gens] == [GroqGenerator, GeminiGenerator, OpenAIGenerator]
     assert all(g.available for g in gens)
+
+
+def test_configured_chain_order_and_ready_log(make_app, caplog):
+    caplog.set_level("INFO")
+    app = make_app(
+        SNIPPET_GENERATOR=None,
+        LLM_PROVIDERS="openai, groq",
+        GROQ_API_KEY="q",
+        GROQ_MODEL="groq-test-model",
+        GEMINI_API_KEY="g",
+        OPENAI_API_KEY=None,
+    )
+    gens = app.extensions["lyric_match"].snippets.generators
+    assert [g.name for g in gens] == ["openai", "groq"]
+    assert [g.available for g in gens] == [False, True]
+    assert "llm=openai:off,groq:groq-test-model " in caplog.text
+
+
+def test_groq_key_without_model_is_off_with_warning(make_app, caplog):
+    caplog.set_level("INFO")
+    app = make_app(SNIPPET_GENERATOR=None, GROQ_API_KEY="q-SECRET", GROQ_MODEL=None)
+    groq = app.extensions["lyric_match"].snippets.generators[0]
+    assert isinstance(groq, GroqGenerator) and not groq.available
+    assert "GROQ_API_KEY is set but GROQ_MODEL is not" in caplog.text
+    assert "llm=groq:off,gemini:off,openai:off" in caplog.text
+    assert "SECRET" not in caplog.text
+    # No provider at all: same behaviour as before (cache only, then llm_unavailable).
+    client = app.test_client()
+    assert client.get("/api/meta").status_code == 200
+    assert_error(client.post("/api/rounds", json={}), 503, "llm_unavailable")
+
+
+def test_llm_providers_parsing(monkeypatch):
+    assert parse_llm_providers(None) == ["groq", "gemini", "openai"]
+    assert parse_llm_providers(" ") == ["groq", "gemini", "openai"]
+    assert parse_llm_providers("OpenAI, groq,,openai") == ["openai", "groq"]
+    with pytest.raises(RuntimeError, match="LLM_PROVIDERS"):
+        parse_llm_providers("groq,claude")
+    monkeypatch.setenv("LLM_PROVIDERS", "gemini")
+    monkeypatch.setenv("GROQ_API_KEY", "q")
+    monkeypatch.setenv("GROQ_MODEL", "  ")
+    monkeypatch.setenv("GROQ_TIMEOUT_SECONDS", "9")
+    settings = load_settings()
+    assert settings["LLM_PROVIDERS"] == ["gemini"]
+    assert settings["GROQ_API_KEY"] == "q" and settings["GROQ_MODEL"] is None
+    assert settings["GROQ_TIMEOUT_SECONDS"] == 9.0
+    monkeypatch.delenv("GROQ_TIMEOUT_SECONDS")
+    assert load_settings()["GROQ_TIMEOUT_SECONDS"] == 12.0
+    monkeypatch.setenv("GROQ_TIMEOUT_SECONDS", "soon")
+    with pytest.raises(RuntimeError, match="GROQ_TIMEOUT_SECONDS"):
+        load_settings()
 
 
 def test_keys_never_logged(make_app, caplog):
@@ -184,3 +243,67 @@ def test_openai_client_built_with_timeout():
     assert client.timeout == 7 and client.max_retries == 1
     assert not OpenAIGenerator(None, "m", 7).available
     assert OpenAIGenerator(None, "m", 7).generate(EN_SONG) is None
+
+
+# --- Groq adapter ------------------------------------------------------------------
+
+
+class _FakeCompletions:
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        out = self.outputs.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        message = type("Msg", (), {"content": out})()
+        return type("Resp", (), {"choices": [type("Choice", (), {"message": message})()]})()
+
+
+def _groq_with(outputs, model="groq-test-model"):
+    gen = GroqGenerator("gsk-dummy", model, 7)
+    completions = _FakeCompletions(outputs)
+    chat = type("Chat", (), {"completions": completions})()
+    gen._client = type("Client", (), {"chat": chat})()
+    return gen, completions
+
+
+def test_groq_json_mode_request():
+    gen, completions = _groq_with([json.dumps({"lyrics": "placeholder one\nplaceholder two"})])
+    assert gen.generate(HI_SONG) == "placeholder one\nplaceholder two"
+    call = completions.calls[0]
+    assert call["model"] == "groq-test-model"
+    assert call["response_format"] == {"type": "json_object"}
+    assert call["messages"] == [{"role": "user", "content": build_prompt(HI_SONG)}]
+
+
+def test_groq_handles_bad_json_and_errors(caplog):
+    gen, _ = _groq_with(
+        [
+            None,
+            "not json",
+            json.dumps({"text": "wrong key"}),
+            json.dumps({"lyrics": DEVANAGARI}),
+            RuntimeError("boom gsk-dummy"),
+        ]
+    )
+    for _ in range(5):
+        assert gen.generate(EN_SONG) is None
+    assert "llm_unusable_response provider=groq" in caplog.text
+    assert "llm_call_failed provider=groq" in caplog.text
+    assert "gsk-dummy" not in caplog.text
+
+
+def test_groq_missing_model_or_key_is_unavailable():
+    gen, completions = _groq_with([], model=None)
+    assert not gen.available
+    assert gen.generate(EN_SONG) is None and completions.calls == []
+    assert not GroqGenerator(None, "groq-test-model", 7).available
+
+
+def test_groq_client_uses_groq_base_url():
+    client = GroqGenerator("gsk-dummy", "groq-test-model", 7)._get_client()
+    assert str(client.base_url).rstrip("/") == "https://api.groq.com/openai/v1"
+    assert client.timeout == 7 and client.max_retries == 1

@@ -131,7 +131,7 @@ class SnippetStore(Protocol):
 class SnippetService:
     """Picks songs and snippets: memory cache -> persistent store -> LLM providers.
 
-    Providers are tried in order (Gemini, then OpenAI); each call that spends
+    Providers are tried in LLM_PROVIDERS order; each call that spends
     API quota counts against the shared daily budget.
     """
 

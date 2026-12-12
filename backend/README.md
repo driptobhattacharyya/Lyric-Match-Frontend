@@ -26,9 +26,13 @@ python scripts/pregenerate.py --pack hi-indie --limit 50 --variants 2 --max-call
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SECRET_KEY` | none | Key material for round tokens and receipts. Required in production. |
-| `GEMINI_API_KEY` | none | Primary LLM provider. |
+| `LLM_PROVIDERS` | `groq,gemini,openai` | Comma-separated provider order. Each available provider is tried in turn and the first usable snippet wins; unknown names stop startup. |
+| `GROQ_API_KEY` | none | Groq LLM provider (OpenAI-compatible API at `api.groq.com`). |
+| `GROQ_MODEL` | none | Groq model ID. No default: with the key set but no model, a startup warning is logged and Groq stays off. |
+| `GROQ_TIMEOUT_SECONDS` | `12` | Request timeout for Groq. |
+| `GEMINI_API_KEY` | none | Gemini LLM provider. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model name. |
-| `OPENAI_API_KEY` | none | Fallback LLM provider. |
+| `OPENAI_API_KEY` | none | OpenAI LLM provider. |
 | `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name. |
 | `OPENAI_REASONING_EFFORT` | `low` | Sent to OpenAI; empty to omit. |
 | `SUPABASE_URL` | none | Project URL (optional: leaderboard and snippet cache). |

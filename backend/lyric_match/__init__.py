@@ -18,7 +18,7 @@ from .config import load_settings
 from .errors import register_error_handlers
 from .keys import derive_key
 from .leaderboard import MemoryLeaderboard
-from .llm import FakeGenerator, GeminiGenerator, OpenAIGenerator
+from .llm import FakeGenerator, build_generators
 from .snippets import DailyBudget, SnippetCache, SnippetService, load_cache_file
 from .songs import Catalogue
 from .state import AppState, RevealedRounds
@@ -36,7 +36,7 @@ def _configure_logging() -> None:
             format="%(asctime)s level=%(levelname)s logger=%(name)s %(message)s",
         )
     # Per-request INFO lines from HTTP clients are noise (and include URLs).
-    for name in ("httpx2", "httpx", "httpcore2", "httpcore", "openai", "google_genai"):
+    for name in ("httpx2", "httpx", "httpcore2", "httpcore", "openai", "google_genai", "groq"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
@@ -59,22 +59,23 @@ def _build_generators(settings: dict[str, Any]) -> list:
     if settings["FAKE_LLM"]:
         log.warning("FAKE_LLM is on: serving placeholder lyrics, no LLM is called")
         return [FakeGenerator()]
-    generators = [
-        GeminiGenerator(
-            api_key=settings["GEMINI_API_KEY"],
-            model=settings["GEMINI_MODEL"],
-            timeout_seconds=settings["GEMINI_TIMEOUT_SECONDS"],
-        ),
-        OpenAIGenerator(
-            api_key=settings["OPENAI_API_KEY"],
-            model=settings["OPENAI_MODEL"],
-            timeout_seconds=settings["OPENAI_TIMEOUT_SECONDS"],
-            reasoning_effort=settings["OPENAI_REASONING_EFFORT"],
-        ),
-    ]
+    generators = build_generators(settings)
     if not any(g.available for g in generators):
-        log.warning("No GEMINI_API_KEY or OPENAI_API_KEY: rounds will be served from cache only")
+        log.warning(
+            "No LLM provider is configured (LLM_PROVIDERS=%s): rounds will be served "
+            "from cache only",
+            ",".join(settings["LLM_PROVIDERS"]),
+        )
     return generators
+
+
+def _llm_summary(settings: dict[str, Any]) -> str:
+    """Provider order with each one's model, or "off" (e.g. groq:off,gemini:<model>)."""
+    parts = []
+    for name in settings["LLM_PROVIDERS"]:
+        key, model = settings.get(f"{name.upper()}_API_KEY"), settings.get(f"{name.upper()}_MODEL")
+        parts.append(f"{name}:{model if key and model else 'off'}")
+    return ",".join(parts)
 
 
 def _postgrest(settings: dict[str, Any]) -> PostgrestClient | None:
@@ -164,10 +165,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return response
 
     log.info(
-        "app_ready gemini=%s openai=%s fake_llm=%s database=%s leaderboard=%s origins=%s "
+        "app_ready llm=%s fake_llm=%s database=%s leaderboard=%s origins=%s "
         "daily_budget=%s proxy_trust=%s",
-        settings["GEMINI_MODEL"] if settings["GEMINI_API_KEY"] else "off",
-        settings["OPENAI_MODEL"] if settings["OPENAI_API_KEY"] else "off",
+        _llm_summary(settings),
         settings["FAKE_LLM"],
         "supabase" if db is not None else "off",
         "memory" if settings["FAKE_DB"] else ("on" if leaderboard is not None else "off"),

@@ -15,8 +15,7 @@ def test_pregenerate_pack_limit_file_and_supabase(monkeypatch, tmp_path):
     )
     gemini = StubGenerator(responses=[None] * 50, name="gemini")
     openai = StubGenerator(name="openai")
-    monkeypatch.setattr(pre, "GeminiGenerator", lambda *a, **k: gemini)
-    monkeypatch.setattr(pre, "OpenAIGenerator", lambda *a, **k: openai)
+    monkeypatch.setattr(pre, "build_generators", lambda settings: [gemini, openai])
     monkeypatch.setattr(pre.time, "sleep", lambda s: None)
     for name, value in {
         "CATALOG_DIR": str(FIXTURE_CATALOG),

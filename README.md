@@ -11,7 +11,7 @@ Play it: **https://lyrics-match.driptobhattacharyya.com**
 - **The answer never reaches the browser.** Each round is an encrypted, expiring token. The client holds only the lyrics, a title mask (`_____ __ ___`) and the token; the title is sent back only once the round is over.
 - **Tamper-resistant leaderboard.** The server computes each round's points itself, measuring elapsed time from when it issued the round, and signs them into a receipt. A score submission is just the list of receipts. The server verifies them, recomputes the streak multiplier, rejects mixed modes, stale rounds (over an hour old) and resubmitted games, and only then writes the score. The client cannot post an arbitrary number.
 - **LLM cost controls.** Snippets are generated on demand, cached (in memory, optionally in a local file and in Supabase) and reused, with up to 3 variants per song. A global daily cap (`MAX_LLM_CALLS_PER_DAY`, default 200) falls back to cached snippets only. Per-IP rate limits apply to every route, CORS is an allowlist, and request bodies are capped at 16 KB.
-- **Provider fallback.** Gemini is tried first; if it fails or is unavailable, OpenAI is used. With neither, the API returns a clean `503 llm_unavailable` (stored snippets still work).
+- **Provider fallback.** LLM providers are tried in `LLM_PROVIDERS` order (default Groq, then Gemini, then OpenAI); the first usable snippet wins. Responses that read as a refusal or meta-text rather than lyrics are rejected and the next provider is tried. With no provider available, the API returns a clean `503 llm_unavailable` (stored snippets still work).
 - **Cold-start handling.** The backend runs on a free tier that sleeps. The frontend shows a warming screen and keeps polling `/healthz` (a cheap endpoint with no LLM or database call) until the API answers.
 - **Romanised Hindi, tolerant matching.** Lyrics and titles are always in Latin script. Guesses are normalised and fuzzy-matched (RapidFuzz) so that spelling variants of romanised Hindi still count.
 - **Works without a database.** With no Supabase configured the game is fully playable and the leaderboard is simply switched off (`/api/meta` reports `leaderboard: false`).
@@ -32,14 +32,16 @@ flowchart LR
     B[Browser<br/>React SPA]
     CF[Cloudflare Worker<br/>static assets + API proxy]
     API[Render<br/>Flask API]
+    Q[Groq<br/>first]
     G[Gemini]
-    O[OpenAI<br/>fallback]
+    O[OpenAI]
     S[(Supabase<br/>leaderboard + snippet cache)]
 
     B -->|app + JSON, same origin| CF
     CF -->|/api/*, /healthz| API
-    API -->|primary| G
-    API -->|fallback| O
+    API -->|1| Q
+    API -->|2| G
+    API -->|3| O
     API -->|optional| S
 ```
 
@@ -51,7 +53,7 @@ The browser only talks to the site's own origin: the Worker (`frontend/worker/in
 | --- | --- |
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Motion, Bun, ESLint, hosted on Cloudflare Workers (static assets plus a small API proxy script) |
 | Backend | Python 3.13, Flask, Gunicorn, Flask-Limiter, flask-cors, `cryptography` (round tokens), RapidFuzz, httpx2 |
-| LLMs | Google Gemini (primary), OpenAI (fallback) |
+| LLMs | Groq, Google Gemini, OpenAI (order set by `LLM_PROVIDERS`) |
 | Data | Supabase Postgres via PostgREST (optional), JSON song catalogue in the repo |
 | CI | GitHub Actions: ruff, pytest, catalogue validation, ESLint, bun test, build |
 
@@ -94,7 +96,7 @@ bun install
 bun run dev        # http://localhost:5173
 ```
 
-To use real lyrics locally, put `GEMINI_API_KEY` and/or `OPENAI_API_KEY` in `backend/.env` and set `FAKE_LLM=0`.
+To use real lyrics locally, put a provider key (`GROQ_API_KEY` with `GROQ_MODEL`, `GEMINI_API_KEY` and/or `OPENAI_API_KEY`) in `backend/.env` and set `FAKE_LLM=0`.
 
 ## Testing
 
@@ -114,11 +116,11 @@ Step-by-step guide for Supabase, Render and Cloudflare Workers: [docs/deploy.md]
 
 ## Security notes
 
-- Secrets live only as environment variables on Render: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SECRET_KEY` (Render generates it) and `PROXY_SHARED_SECRET`, which is also a Worker secret on Cloudflare. Nothing secret is in the frontend bundle or the repo; `.env` and `.dev.vars` files are git-ignored and only `.env.example` templates are committed. The only frontend build setting, `VITE_API_URL`, is a public URL (empty in production: same origin).
+- Secrets live only as environment variables on Render: `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SECRET_KEY` (Render generates it) and `PROXY_SHARED_SECRET`, which is also a Worker secret on Cloudflare. Nothing secret is in the frontend bundle or the repo; `.env` and `.dev.vars` files are git-ignored and only `.env.example` templates are committed. The only frontend build setting, `VITE_API_URL`, is a public URL (empty in production: same origin).
 - Rate limits are per client IP. Behind the Worker proxy the backend trusts the visitor IP header (`X-Proxy-Client-IP`) only when `X-Proxy-Secret` matches `PROXY_SHARED_SECRET` (constant-time compare); otherwise it uses the address Render sees.
 - Supabase tables have row level security enabled with no policies, so the public anon key can read and write nothing. Only the backend, using the service-role key, touches the data.
 - Round tokens are encrypted and expire after 15 minutes; receipts are signed, so neither can be forged or read by the client.
-- Set spend caps and alerts in the Gemini and OpenAI consoles as a second line of defence behind the in-app daily budget and rate limits.
+- Set spend caps and alerts in the Groq, Gemini and OpenAI consoles as a second line of defence behind the in-app daily budget and rate limits.
 
 ## About the content
 

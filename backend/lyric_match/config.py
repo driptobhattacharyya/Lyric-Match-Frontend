@@ -10,6 +10,9 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+#: Every LLM provider the app knows, in the default try order.
+KNOWN_LLM_PROVIDERS = ("groq", "gemini", "openai")
+DEFAULT_LLM_PROVIDERS = ",".join(KNOWN_LLM_PROVIDERS)
 DEFAULT_ALLOWED_ORIGINS = "http://localhost:5173"
 DEFAULT_SNIPPET_CACHE_PATH = BACKEND_DIR / "data" / "snippets.json"
 DEFAULT_CATALOG_DIR = BACKEND_DIR / "lyric_match" / "catalog"
@@ -42,11 +45,34 @@ def _float(name: str, default: float) -> float:
         raise RuntimeError(f"{name} must be a number") from None
 
 
+def parse_llm_providers(value: str | None) -> list[str]:
+    """LLM_PROVIDERS: comma-separated, tried in order; empty means the default order."""
+    names: list[str] = []
+    for raw in (value or "").split(","):
+        name = raw.strip().lower()
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        return list(KNOWN_LLM_PROVIDERS)
+    unknown = [n for n in names if n not in KNOWN_LLM_PROVIDERS]
+    if unknown:
+        raise RuntimeError(
+            f"LLM_PROVIDERS has unknown provider(s) {', '.join(unknown)}; "
+            f"choose from {', '.join(KNOWN_LLM_PROVIDERS)}"
+        )
+    return names
+
+
 def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     env = os.environ.get
     settings: dict[str, Any] = {
         "SECRET_KEY": env("SECRET_KEY") or None,
         "IS_PRODUCTION": bool(env("RENDER")) or env("APP_ENV", "").lower() == "production",
+        "LLM_PROVIDERS": parse_llm_providers(env("LLM_PROVIDERS")),
+        "GROQ_API_KEY": env("GROQ_API_KEY") or None,
+        # No default model: Groq stays off until GROQ_MODEL is set.
+        "GROQ_MODEL": (env("GROQ_MODEL") or "").strip() or None,
+        "GROQ_TIMEOUT_SECONDS": _float("GROQ_TIMEOUT_SECONDS", 12.0),
         "GEMINI_API_KEY": env("GEMINI_API_KEY") or None,
         "GEMINI_MODEL": env("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL,
         "GEMINI_TIMEOUT_SECONDS": _float("GEMINI_TIMEOUT_SECONDS", 12.0),
@@ -84,7 +110,7 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "RATE_LIMIT_SCORES": env("RATE_LIMIT_SCORES") or "6 per minute;60 per day",
         "RATE_LIMIT_READS": env("RATE_LIMIT_READS") or "60 per minute",
         "MAX_CONTENT_LENGTH": 16 * 1024,
-        # Test hooks: a generator (or list of them) instead of Gemini/OpenAI/Fake,
+        # Test hooks: a generator (or list of them) instead of the LLM providers/Fake,
         # an httpx2 transport for PostgREST, and ready-made stores.
         "SNIPPET_GENERATOR": None,
         "SUPABASE_TRANSPORT": None,
@@ -92,4 +118,6 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "SNIPPET_STORE": None,
     }
     settings.update(overrides or {})
+    if isinstance(settings["LLM_PROVIDERS"], str):
+        settings["LLM_PROVIDERS"] = parse_llm_providers(settings["LLM_PROVIDERS"])
     return settings

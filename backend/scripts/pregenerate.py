@@ -4,7 +4,7 @@ Usage (from backend/, keys in .env or the environment):
 
     python scripts/pregenerate.py --pack hi-indie --limit 50 --variants 2 --max-calls 100
 
-Providers are tried in the server's order (Gemini, then OpenAI). Snippets are
+Providers are tried in the server's order (LLM_PROVIDERS). Snippets are
 written to the local cache file (--output) and, when SUPABASE_URL and
 SUPABASE_SERVICE_ROLE_KEY are set, to the Supabase ``snippets`` table
 (disable with --no-supabase). Existing snippets (file and database) count
@@ -26,12 +26,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 from lyric_match.config import load_settings  # noqa: E402
 from lyric_match.keys import derive_key  # noqa: E402
-from lyric_match.llm import (  # noqa: E402
-    GeminiGenerator,
-    OpenAIGenerator,
-    accept_snippet,
-    looks_like_refusal,
-)
+from lyric_match.llm import accept_snippet, build_generators, looks_like_refusal  # noqa: E402
 from lyric_match.snippets import SnippetCache, load_cache_file, save_cache_file  # noqa: E402
 from lyric_match.songs import Catalogue  # noqa: E402
 from lyric_match.supabase import PostgrestClient, SupabaseSnippetStore  # noqa: E402
@@ -57,25 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     if settings["FAKE_LLM"]:
         log.error("FAKE_LLM is set; refusing to store placeholder text")
         return 2
-    generators = [
-        g
-        for g in (
-            GeminiGenerator(
-                settings["GEMINI_API_KEY"],
-                settings["GEMINI_MODEL"],
-                settings["GEMINI_TIMEOUT_SECONDS"],
-            ),
-            OpenAIGenerator(
-                settings["OPENAI_API_KEY"],
-                settings["OPENAI_MODEL"],
-                settings["OPENAI_TIMEOUT_SECONDS"],
-                settings["OPENAI_REASONING_EFFORT"],
-            ),
-        )
-        if g.available
-    ]
+    generators = [g for g in build_generators(settings) if g.available]
     if not generators:
-        log.error("Neither GEMINI_API_KEY nor OPENAI_API_KEY is set")
+        log.error(
+            "No LLM provider is configured (LLM_PROVIDERS=%s)", ",".join(settings["LLM_PROVIDERS"])
+        )
         return 2
 
     store = None
