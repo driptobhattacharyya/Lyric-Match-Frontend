@@ -354,3 +354,19 @@ def test_deepseek_base_url_setting_reaches_client(make_app):
     )
     gen = app.extensions["lyric_match"].snippets.generators[0]
     assert str(gen._get_client().base_url).rstrip("/") == "https://proxy.example.com/v1"
+
+
+def test_error_detail_reads_provider_message():
+    from lyric_match.llm import error_detail
+
+    class FakeError(Exception):
+        body = {"error": {"message": "Model Not Exist\n  ", "type": "invalid_request_error"}}
+
+    class LeakyError(Exception):
+        body = {"error": {"message": "bad key sk-abcdef123456 " + "x" * 500}}
+
+    assert error_detail(FakeError("sk-dummy")) == "Model Not Exist"
+    assert error_detail(RuntimeError("boom sk-dummy")) == ""
+    leaky = error_detail(LeakyError())
+    assert "sk-abcdef123456" not in leaky and "[redacted]" in leaky
+    assert len(leaky) <= 300

@@ -46,6 +46,29 @@ SNIPPET_SCHEMA = {
 }
 
 
+_KEY_LIKE = re.compile(r"\b(?:sk|gsk|key)[-_][A-Za-z0-9_-]{6,}")
+
+
+def error_detail(exc: BaseException) -> str:
+    """A short, single-line reason from an API error, for the logs.
+
+    OpenAI-compatible SDK errors carry the provider's JSON error body; its
+    ``message`` (e.g. an unknown model or an unsupported parameter) is what
+    explains a 400. The exception's own text is never used (it can echo request
+    details), and anything shaped like an API key is masked.
+    """
+    body = getattr(exc, "body", None)
+    message = None
+    if isinstance(body, dict):
+        inner = body.get("error", body)
+        if isinstance(inner, dict):
+            message = inner.get("message")
+    if not message:
+        return ""
+    text = " ".join(str(message).split())
+    return _KEY_LIKE.sub("[redacted]", text)[:300]
+
+
 def build_prompt(song: Song) -> str:
     film = f' from the film "{song.film}"' if song.film else ""
     script = SCRIPT_INSTRUCTIONS.get(song.language, SCRIPT_INSTRUCTIONS["en"])
@@ -273,10 +296,11 @@ class OpenAIGenerator:
             text = getattr(response, "output_text", None)
         except Exception as exc:  # network, quota, refusal, SDK errors: all "no snippet"
             log.warning(
-                "llm_call_failed provider=openai song_id=%s error=%s status=%s",
+                "llm_call_failed provider=openai song_id=%s error=%s status=%s detail=%r",
                 song.id,
                 type(exc).__name__,
                 getattr(exc, "status_code", None),
+                error_detail(exc),
             )
             return None
         snippet = parse_snippet_json(text)
@@ -340,10 +364,11 @@ class DeepSeekGenerator:
             text = response.choices[0].message.content if response.choices else None
         except Exception as exc:  # network, quota, SDK errors: all "no snippet"
             log.warning(
-                "llm_call_failed provider=deepseek song_id=%s error=%s status=%s",
+                "llm_call_failed provider=deepseek song_id=%s error=%s status=%s detail=%r",
                 song.id,
                 type(exc).__name__,
                 getattr(exc, "status_code", None),
+                error_detail(exc),
             )
             return None
         if not text or not text.strip():
