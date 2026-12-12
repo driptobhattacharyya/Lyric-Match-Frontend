@@ -7,9 +7,9 @@ from conftest import StubGenerator, assert_error, new_round
 
 from lyric_match.config import load_settings, parse_llm_providers
 from lyric_match.llm import (
+    DeepSeekGenerator,
     FakeGenerator,
     GeminiGenerator,
-    GroqGenerator,
     OpenAIGenerator,
     build_prompt,
     clean_snippet,
@@ -106,13 +106,13 @@ def test_fake_llm_ignores_keys(make_app):
 def test_default_chain_order(make_app):
     app = make_app(
         SNIPPET_GENERATOR=None,
-        GROQ_API_KEY="q",
-        GROQ_MODEL="groq-test-model",
+        DEEPSEEK_API_KEY="d",
+        DEEPSEEK_MODEL="deepseek-test-model",
         GEMINI_API_KEY="g",
         OPENAI_API_KEY="o",
     )
     gens = app.extensions["lyric_match"].snippets.generators
-    assert [type(g) for g in gens] == [GroqGenerator, GeminiGenerator, OpenAIGenerator]
+    assert [type(g) for g in gens] == [DeepSeekGenerator, GeminiGenerator, OpenAIGenerator]
     assert all(g.available for g in gens)
 
 
@@ -120,25 +120,25 @@ def test_configured_chain_order_and_ready_log(make_app, caplog):
     caplog.set_level("INFO")
     app = make_app(
         SNIPPET_GENERATOR=None,
-        LLM_PROVIDERS="openai, groq",
-        GROQ_API_KEY="q",
-        GROQ_MODEL="groq-test-model",
+        LLM_PROVIDERS="openai, deepseek",
+        DEEPSEEK_API_KEY="d",
+        DEEPSEEK_MODEL="deepseek-test-model",
         GEMINI_API_KEY="g",
         OPENAI_API_KEY=None,
     )
     gens = app.extensions["lyric_match"].snippets.generators
-    assert [g.name for g in gens] == ["openai", "groq"]
+    assert [g.name for g in gens] == ["openai", "deepseek"]
     assert [g.available for g in gens] == [False, True]
-    assert "llm=openai:off,groq:groq-test-model " in caplog.text
+    assert "llm=openai:off,deepseek:deepseek-test-model " in caplog.text
 
 
-def test_groq_key_without_model_is_off_with_warning(make_app, caplog):
+def test_deepseek_key_without_model_is_off_with_warning(make_app, caplog):
     caplog.set_level("INFO")
-    app = make_app(SNIPPET_GENERATOR=None, GROQ_API_KEY="q-SECRET", GROQ_MODEL=None)
-    groq = app.extensions["lyric_match"].snippets.generators[0]
-    assert isinstance(groq, GroqGenerator) and not groq.available
-    assert "GROQ_API_KEY is set but GROQ_MODEL is not" in caplog.text
-    assert "llm=groq:off,gemini:off,openai:off" in caplog.text
+    app = make_app(SNIPPET_GENERATOR=None, DEEPSEEK_API_KEY="d-SECRET", DEEPSEEK_MODEL=None)
+    deepseek = app.extensions["lyric_match"].snippets.generators[0]
+    assert isinstance(deepseek, DeepSeekGenerator) and not deepseek.available
+    assert "DEEPSEEK_API_KEY is set but DEEPSEEK_MODEL is not" in caplog.text
+    assert "llm=deepseek:off,gemini:off,openai:off" in caplog.text
     assert "SECRET" not in caplog.text
     # No provider at all: same behaviour as before (cache only, then llm_unavailable).
     client = app.test_client()
@@ -146,25 +146,39 @@ def test_groq_key_without_model_is_off_with_warning(make_app, caplog):
     assert_error(client.post("/api/rounds", json={}), 503, "llm_unavailable")
 
 
-def test_llm_providers_parsing(monkeypatch):
-    assert parse_llm_providers(None) == ["groq", "gemini", "openai"]
-    assert parse_llm_providers(" ") == ["groq", "gemini", "openai"]
-    assert parse_llm_providers("OpenAI, groq,,openai") == ["openai", "groq"]
-    with pytest.raises(RuntimeError, match="LLM_PROVIDERS"):
-        parse_llm_providers("groq,claude")
+def test_llm_providers_parsing(monkeypatch, caplog):
+    assert parse_llm_providers(None) == ["deepseek", "gemini", "openai"]
+    assert parse_llm_providers(" ") == ["deepseek", "gemini", "openai"]
+    assert parse_llm_providers("OpenAI, deepseek,,openai") == ["openai", "deepseek"]
     monkeypatch.setenv("LLM_PROVIDERS", "gemini")
-    monkeypatch.setenv("GROQ_API_KEY", "q")
-    monkeypatch.setenv("GROQ_MODEL", "  ")
-    monkeypatch.setenv("GROQ_TIMEOUT_SECONDS", "9")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "d")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "  ")
+    monkeypatch.setenv("DEEPSEEK_TIMEOUT_SECONDS", "9")
     settings = load_settings()
     assert settings["LLM_PROVIDERS"] == ["gemini"]
-    assert settings["GROQ_API_KEY"] == "q" and settings["GROQ_MODEL"] is None
-    assert settings["GROQ_TIMEOUT_SECONDS"] == 9.0
-    monkeypatch.delenv("GROQ_TIMEOUT_SECONDS")
-    assert load_settings()["GROQ_TIMEOUT_SECONDS"] == 12.0
-    monkeypatch.setenv("GROQ_TIMEOUT_SECONDS", "soon")
-    with pytest.raises(RuntimeError, match="GROQ_TIMEOUT_SECONDS"):
+    assert settings["DEEPSEEK_API_KEY"] == "d" and settings["DEEPSEEK_MODEL"] is None
+    assert settings["DEEPSEEK_TIMEOUT_SECONDS"] == 9.0
+    assert settings["DEEPSEEK_BASE_URL"] == "https://api.deepseek.com"
+    monkeypatch.delenv("DEEPSEEK_TIMEOUT_SECONDS")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://proxy.example.com/v1/")
+    settings = load_settings()
+    assert settings["DEEPSEEK_TIMEOUT_SECONDS"] == 15.0
+    assert settings["DEEPSEEK_BASE_URL"] == "https://proxy.example.com/v1"
+    monkeypatch.setenv("DEEPSEEK_TIMEOUT_SECONDS", "soon")
+    with pytest.raises(RuntimeError, match="DEEPSEEK_TIMEOUT_SECONDS"):
         load_settings()
+
+
+def test_unknown_llm_providers_are_skipped_with_warning(make_app, caplog):
+    caplog.set_level("INFO")
+    assert parse_llm_providers("groq, openai,claude") == ["openai"]
+    assert "unknown provider(s) groq,claude, skipped" in caplog.text
+    # Only unknown names (e.g. a leftover removed provider): the default order.
+    assert parse_llm_providers("groq") == ["deepseek", "gemini", "openai"]
+    app = make_app(SNIPPET_GENERATOR=None, LLM_PROVIDERS="groq,gemini", GEMINI_API_KEY="g")
+    gens = app.extensions["lyric_match"].snippets.generators
+    assert [g.name for g in gens] == ["gemini"]
+    assert "llm=gemini:" in caplog.text
 
 
 def test_keys_never_logged(make_app, caplog):
@@ -245,7 +259,7 @@ def test_openai_client_built_with_timeout():
     assert OpenAIGenerator(None, "m", 7).generate(EN_SONG) is None
 
 
-# --- Groq adapter ------------------------------------------------------------------
+# --- DeepSeek adapter --------------------------------------------------------------
 
 
 class _FakeCompletions:
@@ -258,52 +272,85 @@ class _FakeCompletions:
         out = self.outputs.pop(0)
         if isinstance(out, Exception):
             raise out
-        message = type("Msg", (), {"content": out})()
+        if isinstance(out, tuple):  # (content, reasoning_content)
+            content, reasoning = out
+        else:
+            content, reasoning = out, None
+        message = type("Msg", (), {"content": content, "reasoning_content": reasoning})()
         return type("Resp", (), {"choices": [type("Choice", (), {"message": message})()]})()
 
 
-def _groq_with(outputs, model="groq-test-model"):
-    gen = GroqGenerator("gsk-dummy", model, 7)
+def _deepseek_with(outputs, model="deepseek-test-model"):
+    gen = DeepSeekGenerator("sk-dummy", model, 7)
     completions = _FakeCompletions(outputs)
     chat = type("Chat", (), {"completions": completions})()
     gen._client = type("Client", (), {"chat": chat})()
     return gen, completions
 
 
-def test_groq_json_mode_request():
-    gen, completions = _groq_with([json.dumps({"lyrics": "placeholder one\nplaceholder two"})])
+def test_deepseek_json_mode_request():
+    gen, completions = _deepseek_with([json.dumps({"lyrics": "placeholder one\nplaceholder two"})])
     assert gen.generate(HI_SONG) == "placeholder one\nplaceholder two"
     call = completions.calls[0]
-    assert call["model"] == "groq-test-model"
+    assert call["model"] == "deepseek-test-model"
     assert call["response_format"] == {"type": "json_object"}
     assert call["messages"] == [{"role": "user", "content": build_prompt(HI_SONG)}]
+    assert "JSON" in build_prompt(HI_SONG)
 
 
-def test_groq_handles_bad_json_and_errors(caplog):
-    gen, _ = _groq_with(
+def test_deepseek_uses_content_not_reasoning(caplog):
+    reasoning = json.dumps({"lyrics": "thinking line one\nthinking line two"})
+    gen, _ = _deepseek_with(
         [
-            None,
+            (json.dumps({"lyrics": "placeholder one\nplaceholder two"}), "let me think"),
+            (None, reasoning),
+            ("", reasoning),
+            ("   ", reasoning),
+        ]
+    )
+    assert gen.generate(EN_SONG) == "placeholder one\nplaceholder two"
+    for _ in range(3):
+        assert gen.generate(EN_SONG) is None
+    assert "llm_empty_response provider=deepseek" in caplog.text
+
+
+def test_deepseek_handles_bad_json_and_errors(caplog):
+    gen, _ = _deepseek_with(
+        [
             "not json",
             json.dumps({"text": "wrong key"}),
             json.dumps({"lyrics": DEVANAGARI}),
-            RuntimeError("boom gsk-dummy"),
+            RuntimeError("boom sk-dummy"),
         ]
     )
-    for _ in range(5):
+    for _ in range(4):
         assert gen.generate(EN_SONG) is None
-    assert "llm_unusable_response provider=groq" in caplog.text
-    assert "llm_call_failed provider=groq" in caplog.text
-    assert "gsk-dummy" not in caplog.text
+    assert "llm_unusable_response provider=deepseek" in caplog.text
+    assert "llm_call_failed provider=deepseek" in caplog.text
+    assert "sk-dummy" not in caplog.text
 
 
-def test_groq_missing_model_or_key_is_unavailable():
-    gen, completions = _groq_with([], model=None)
+def test_deepseek_missing_model_or_key_is_unavailable():
+    gen, completions = _deepseek_with([], model=None)
     assert not gen.available
     assert gen.generate(EN_SONG) is None and completions.calls == []
-    assert not GroqGenerator(None, "groq-test-model", 7).available
+    assert not DeepSeekGenerator(None, "deepseek-test-model", 7).available
 
 
-def test_groq_client_uses_groq_base_url():
-    client = GroqGenerator("gsk-dummy", "groq-test-model", 7)._get_client()
-    assert str(client.base_url).rstrip("/") == "https://api.groq.com/openai/v1"
+def test_deepseek_client_base_url_default_and_override():
+    client = DeepSeekGenerator("sk-dummy", "deepseek-test-model", 7)._get_client()
+    assert str(client.base_url).rstrip("/") == "https://api.deepseek.com"
     assert client.timeout == 7 and client.max_retries == 1
+    custom = DeepSeekGenerator("sk-dummy", "m", 7, base_url="https://proxy.example.com/v1")
+    assert str(custom._get_client().base_url).rstrip("/") == "https://proxy.example.com/v1"
+
+
+def test_deepseek_base_url_setting_reaches_client(make_app):
+    app = make_app(
+        SNIPPET_GENERATOR=None,
+        DEEPSEEK_API_KEY="d",
+        DEEPSEEK_MODEL="deepseek-test-model",
+        DEEPSEEK_BASE_URL="https://proxy.example.com/v1",
+    )
+    gen = app.extensions["lyric_match"].snippets.generators[0]
+    assert str(gen._get_client().base_url).rstrip("/") == "https://proxy.example.com/v1"

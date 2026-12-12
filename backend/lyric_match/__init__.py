@@ -36,7 +36,7 @@ def _configure_logging() -> None:
             format="%(asctime)s level=%(levelname)s logger=%(name)s %(message)s",
         )
     # Per-request INFO lines from HTTP clients are noise (and include URLs).
-    for name in ("httpx2", "httpx", "httpcore2", "httpcore", "openai", "google_genai", "groq"):
+    for name in ("httpx2", "httpx", "httpcore2", "httpcore", "openai", "google_genai"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
@@ -70,7 +70,7 @@ def _build_generators(settings: dict[str, Any]) -> list:
 
 
 def _llm_summary(settings: dict[str, Any]) -> str:
-    """Provider order with each one's model, or "off" (e.g. groq:off,gemini:<model>)."""
+    """Provider order with each one's model, or "off" (e.g. deepseek:off,gemini:<model>)."""
     parts = []
     for name in settings["LLM_PROVIDERS"]:
         key, model = settings.get(f"{name.upper()}_API_KEY"), settings.get(f"{name.upper()}_MODEL")

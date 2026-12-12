@@ -26,10 +26,11 @@ python scripts/pregenerate.py --pack hi-indie --limit 50 --variants 2 --max-call
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SECRET_KEY` | none | Key material for round tokens and receipts. Required in production. |
-| `LLM_PROVIDERS` | `groq,gemini,openai` | Comma-separated provider order. Each available provider is tried in turn and the first usable snippet wins; unknown names stop startup. |
-| `GROQ_API_KEY` | none | Groq LLM provider (OpenAI-compatible API at `api.groq.com`). |
-| `GROQ_MODEL` | none | Groq model ID. No default: with the key set but no model, a startup warning is logged and Groq stays off. |
-| `GROQ_TIMEOUT_SECONDS` | `12` | Request timeout for Groq. |
+| `LLM_PROVIDERS` | `deepseek,gemini,openai` | Comma-separated provider order. Each available provider is tried in turn and the first usable snippet wins; unknown names are skipped with a startup warning (none left: the default order). |
+| `DEEPSEEK_API_KEY` | none | DeepSeek LLM provider (OpenAI-compatible Chat Completions API, JSON mode). |
+| `DEEPSEEK_MODEL` | none | DeepSeek model ID. No default: with the key set but no model, a startup warning is logged and DeepSeek stays off. |
+| `DEEPSEEK_TIMEOUT_SECONDS` | `15` | Request timeout for DeepSeek. |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek API base URL. |
 | `GEMINI_API_KEY` | none | Gemini LLM provider. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model name. |
 | `OPENAI_API_KEY` | none | OpenAI LLM provider. |

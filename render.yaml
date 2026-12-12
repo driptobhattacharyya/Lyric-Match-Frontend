@@ -11,11 +11,11 @@ services:
     envVars:
       # Providers are tried in this order; the first usable snippet wins.
       - key: LLM_PROVIDERS
-        value: groq,gemini,openai
-      - key: GROQ_API_KEY
+        value: deepseek,gemini,openai
+      - key: DEEPSEEK_API_KEY
         sync: false
-      # No default: set a Groq model ID in the dashboard (Groq is off until it is set).
-      - key: GROQ_MODEL
+      # No default: set a DeepSeek model ID in the dashboard (DeepSeek is off until it is set).
+      - key: DEEPSEEK_MODEL
         sync: false
       - key: GEMINI_API_KEY
         sync: false

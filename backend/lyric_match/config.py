@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -11,11 +12,14 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 #: Every LLM provider the app knows, in the default try order.
-KNOWN_LLM_PROVIDERS = ("groq", "gemini", "openai")
+KNOWN_LLM_PROVIDERS = ("deepseek", "gemini", "openai")
 DEFAULT_LLM_PROVIDERS = ",".join(KNOWN_LLM_PROVIDERS)
 DEFAULT_ALLOWED_ORIGINS = "http://localhost:5173"
 DEFAULT_SNIPPET_CACHE_PATH = BACKEND_DIR / "data" / "snippets.json"
 DEFAULT_CATALOG_DIR = BACKEND_DIR / "lyric_match" / "catalog"
+DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+
+log = logging.getLogger(__name__)
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -46,20 +50,26 @@ def _float(name: str, default: float) -> float:
 
 
 def parse_llm_providers(value: str | None) -> list[str]:
-    """LLM_PROVIDERS: comma-separated, tried in order; empty means the default order."""
+    """LLM_PROVIDERS: comma-separated, tried in order; empty means the default order.
+
+    Unknown names (e.g. a provider that was removed) are logged and skipped; if none
+    is left, the default order is used.
+    """
     names: list[str] = []
+    unknown: list[str] = []
     for raw in (value or "").split(","):
         name = raw.strip().lower()
-        if name and name not in names:
-            names.append(name)
+        if not name or name in names or name in unknown:
+            continue
+        (names if name in KNOWN_LLM_PROVIDERS else unknown).append(name)
+    if unknown:
+        log.warning(
+            "LLM_PROVIDERS has unknown provider(s) %s, skipped; choose from %s",
+            ",".join(unknown),
+            ",".join(KNOWN_LLM_PROVIDERS),
+        )
     if not names:
         return list(KNOWN_LLM_PROVIDERS)
-    unknown = [n for n in names if n not in KNOWN_LLM_PROVIDERS]
-    if unknown:
-        raise RuntimeError(
-            f"LLM_PROVIDERS has unknown provider(s) {', '.join(unknown)}; "
-            f"choose from {', '.join(KNOWN_LLM_PROVIDERS)}"
-        )
     return names
 
 
@@ -69,10 +79,12 @@ def load_settings(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "SECRET_KEY": env("SECRET_KEY") or None,
         "IS_PRODUCTION": bool(env("RENDER")) or env("APP_ENV", "").lower() == "production",
         "LLM_PROVIDERS": parse_llm_providers(env("LLM_PROVIDERS")),
-        "GROQ_API_KEY": env("GROQ_API_KEY") or None,
-        # No default model: Groq stays off until GROQ_MODEL is set.
-        "GROQ_MODEL": (env("GROQ_MODEL") or "").strip() or None,
-        "GROQ_TIMEOUT_SECONDS": _float("GROQ_TIMEOUT_SECONDS", 12.0),
+        "DEEPSEEK_API_KEY": env("DEEPSEEK_API_KEY") or None,
+        # No default model: DeepSeek stays off until DEEPSEEK_MODEL is set.
+        "DEEPSEEK_MODEL": (env("DEEPSEEK_MODEL") or "").strip() or None,
+        "DEEPSEEK_TIMEOUT_SECONDS": _float("DEEPSEEK_TIMEOUT_SECONDS", 15.0),
+        "DEEPSEEK_BASE_URL": (env("DEEPSEEK_BASE_URL") or "").strip().rstrip("/")
+        or DEFAULT_DEEPSEEK_BASE_URL,
         "GEMINI_API_KEY": env("GEMINI_API_KEY") or None,
         "GEMINI_MODEL": env("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL,
         "GEMINI_TIMEOUT_SECONDS": _float("GEMINI_TIMEOUT_SECONDS", 12.0),

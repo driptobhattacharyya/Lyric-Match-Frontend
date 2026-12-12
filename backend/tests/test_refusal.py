@@ -1,9 +1,11 @@
 """Refusal / meta-text detection. All lyric-like lines here are invented for the tests."""
 
+import json
+
 import pytest
 from conftest import StubGenerator, assert_error, new_round
 
-from lyric_match.llm import looks_like_refusal
+from lyric_match.llm import DeepSeekGenerator, looks_like_refusal
 from lyric_match.snippets import load_cache_file, save_cache_file
 
 TITLE = "Paper Lanterns"
@@ -82,14 +84,14 @@ REFUSAL = (
 )
 
 
-def test_groq_refusal_falls_back_to_openai_and_is_never_cached(make_db_app_like, caplog):
-    groq = StubGenerator(responses=[REFUSAL], name="groq")
+def test_deepseek_refusal_falls_back_to_openai_and_is_never_cached(make_db_app_like, caplog):
+    deepseek = StubGenerator(responses=[REFUSAL], name="deepseek")
     openai = StubGenerator(responses=["placeholder from openai\nsecond line"], name="openai")
-    app, store = make_db_app_like([groq, openai])
+    app, store = make_db_app_like([deepseek, openai])
     body = new_round(app.test_client())
     assert body["lyrics"] == "placeholder from openai\nsecond line"
-    assert groq.calls == openai.calls
-    assert f"llm_refusal provider=groq song_id={groq.calls[0]}" in caplog.text
+    assert deepseek.calls == openai.calls
+    assert f"llm_refusal provider=deepseek song_id={deepseek.calls[0]}" in caplog.text
     cached = app.extensions["lyric_match"].snippets.cache.snapshot()
     assert all(REFUSAL not in v for v in cached.values())
     assert [(text, provider) for _, text, provider in store.saved] == [
@@ -98,9 +100,9 @@ def test_groq_refusal_falls_back_to_openai_and_is_never_cached(make_db_app_like,
 
 
 def test_refusals_from_every_provider_mean_no_snippet(make_db_app_like):
-    groq = StubGenerator(responses=[REFUSAL] * 3, name="groq")
+    deepseek = StubGenerator(responses=[REFUSAL] * 3, name="deepseek")
     openai = StubGenerator(responses=["I cannot provide those lyrics."] * 3, name="openai")
-    app, store = make_db_app_like([groq, openai])
+    app, store = make_db_app_like([deepseek, openai])
     assert_error(app.test_client().post("/api/rounds", json={}), 503, "llm_unavailable")
     assert store.saved == []
     assert app.extensions["lyric_match"].snippets.cache.snapshot() == {}
@@ -119,3 +121,31 @@ def test_stored_refusals_are_not_served(tmp_path):
         "Paper Lanterns|The Imaginary Band": ["placeholder kept\nline two"],
         "Glass Harbour|x": [],
     }
+
+
+def _deepseek_returning(contents):
+    """A real DeepSeekGenerator whose SDK client returns the given message contents."""
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        message = type("Msg", (), {"content": contents.pop(0), "reasoning_content": "thinking"})()
+        return type("Resp", (), {"choices": [type("Choice", (), {"message": message})()]})()
+
+    gen = DeepSeekGenerator("sk-dummy", "deepseek-test-model", 7)
+    completions = type("Completions", (), {"create": staticmethod(create)})()
+    gen._client = type("Client", (), {"chat": type("Chat", (), {"completions": completions})()})()
+    return gen, calls
+
+
+@pytest.mark.parametrize("content", [None, "", json.dumps({"lyrics": REFUSAL})])
+def test_deepseek_empty_or_refusal_falls_through_and_is_never_cached(make_db_app_like, content):
+    deepseek, calls = _deepseek_returning([content] * 3)
+    openai = StubGenerator(responses=["placeholder from openai\nsecond line"], name="openai")
+    app, store = make_db_app_like([deepseek, openai])
+    body = new_round(app.test_client())
+    assert body["lyrics"] == "placeholder from openai\nsecond line"
+    assert len(calls) == 1
+    cached = app.extensions["lyric_match"].snippets.cache.snapshot()
+    assert all(REFUSAL not in v for v in cached.values())
+    assert [provider for _, _, provider in store.saved] == ["openai"]

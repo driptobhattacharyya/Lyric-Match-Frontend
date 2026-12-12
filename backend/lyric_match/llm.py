@@ -1,7 +1,7 @@
-"""Lyric snippet generators (Groq, Gemini, OpenAI), the refusal filter, and a
+"""Lyric snippet generators (DeepSeek, Gemini, OpenAI), the refusal filter, and a
 deterministic fake for dev/e2e.
 
-The provider order comes from LLM_PROVIDERS (default groq,gemini,openai).
+The provider order comes from LLM_PROVIDERS (default deepseek,gemini,openai).
 
 Only catalogue data (title, artist, film) ever goes into a prompt, never user
 input. Keys are never logged.
@@ -15,6 +15,7 @@ import re
 import threading
 from typing import Any, Protocol
 
+from .config import DEFAULT_DEEPSEEK_BASE_URL
 from .latin import is_latin_text
 from .songs import Song
 
@@ -284,23 +285,29 @@ class OpenAIGenerator:
         return snippet
 
 
-class GroqGenerator:
-    """Groq's OpenAI-compatible Chat Completions API, with JSON-object output."""
+class DeepSeekGenerator:
+    """DeepSeek's OpenAI-compatible Chat Completions API, with JSON-object output."""
 
-    name = "groq"
+    name = "deepseek"
     uses_quota = True
-    BASE_URL = "https://api.groq.com/openai/v1"
 
-    def __init__(self, api_key: str | None, model: str | None, timeout_seconds: float):
+    def __init__(
+        self,
+        api_key: str | None,
+        model: str | None,
+        timeout_seconds: float,
+        base_url: str | None = None,
+    ):
         self._api_key = api_key
         self._model = model
         self._timeout = timeout_seconds
+        self._base_url = base_url or DEFAULT_DEEPSEEK_BASE_URL
         self._client = None
         self._lock = threading.Lock()
 
     @property
     def available(self) -> bool:
-        # No default model: without GROQ_MODEL the provider stays off.
+        # No default model: without DEEPSEEK_MODEL the provider stays off.
         return bool(self._api_key and self._model)
 
     def _get_client(self):
@@ -310,7 +317,7 @@ class GroqGenerator:
 
                 self._client = OpenAI(
                     api_key=self._api_key,
-                    base_url=self.BASE_URL,
+                    base_url=self._base_url,
                     timeout=self._timeout,
                     max_retries=1,
                 )
@@ -320,37 +327,46 @@ class GroqGenerator:
         if not self.available:
             return None
         try:
+            # JSON mode requires the word "JSON" in the prompt; build_prompt has it.
             response = self._get_client().chat.completions.create(
                 model=self._model,
                 messages=[{"role": "user", "content": build_prompt(song)}],
                 response_format={"type": "json_object"},
                 temperature=0.9,
-                max_completion_tokens=2000,
+                max_tokens=2000,
             )
+            # Only the answer: reasoning models put their thinking in a separate
+            # reasoning_content field, which is never used.
             text = response.choices[0].message.content if response.choices else None
         except Exception as exc:  # network, quota, SDK errors: all "no snippet"
             log.warning(
-                "llm_call_failed provider=groq song_id=%s error=%s status=%s",
+                "llm_call_failed provider=deepseek song_id=%s error=%s status=%s",
                 song.id,
                 type(exc).__name__,
                 getattr(exc, "status_code", None),
             )
             return None
+        if not text or not text.strip():
+            log.warning("llm_empty_response provider=deepseek song_id=%s", song.id)
+            return None
         snippet = parse_snippet_json(text)
         if snippet is None:
-            log.warning("llm_unusable_response provider=groq song_id=%s", song.id)
+            log.warning("llm_unusable_response provider=deepseek song_id=%s", song.id)
         return snippet
 
 
 def build_generators(settings: dict[str, Any]) -> list[SnippetGenerator]:
     """Real providers in LLM_PROVIDERS order (unavailable ones included)."""
-    if settings.get("GROQ_API_KEY") and not settings.get("GROQ_MODEL"):
-        log.warning("GROQ_API_KEY is set but GROQ_MODEL is not: the Groq provider is off")
+    if settings.get("DEEPSEEK_API_KEY") and not settings.get("DEEPSEEK_MODEL"):
+        log.warning(
+            "DEEPSEEK_API_KEY is set but DEEPSEEK_MODEL is not: the DeepSeek provider is off"
+        )
     factories = {
-        "groq": lambda: GroqGenerator(
-            api_key=settings.get("GROQ_API_KEY"),
-            model=settings.get("GROQ_MODEL"),
-            timeout_seconds=settings["GROQ_TIMEOUT_SECONDS"],
+        "deepseek": lambda: DeepSeekGenerator(
+            api_key=settings.get("DEEPSEEK_API_KEY"),
+            model=settings.get("DEEPSEEK_MODEL"),
+            timeout_seconds=settings["DEEPSEEK_TIMEOUT_SECONDS"],
+            base_url=settings.get("DEEPSEEK_BASE_URL"),
         ),
         "gemini": lambda: GeminiGenerator(
             api_key=settings["GEMINI_API_KEY"],
@@ -364,4 +380,4 @@ def build_generators(settings: dict[str, Any]) -> list[SnippetGenerator]:
             reasoning_effort=settings["OPENAI_REASONING_EFFORT"],
         ),
     }
-    return [factories[name]() for name in settings["LLM_PROVIDERS"]]
+    return [factories[name]() for name in settings["LLM_PROVIDERS"] if name in factories]
